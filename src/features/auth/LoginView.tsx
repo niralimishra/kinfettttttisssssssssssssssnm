@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Moon, RotateCcw, Sun } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Eye, EyeOff, Loader2, MapPin, Moon, RotateCcw, Sun } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useFestival } from '../../contexts/FestivalContext';
@@ -97,6 +97,14 @@ const GENDER_OPTIONS = [
   'Other',
 ];
 
+function getTodayLocalIso(): string {
+  const today = new Date();
+  const y = today.getFullYear();
+  const m = String(today.getMonth() + 1).padStart(2, '0');
+  const d = String(today.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function computeAgeFromBirthday(birthdayIso: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(birthdayIso)) return null;
   const birth = new Date(`${birthdayIso}T00:00:00`);
@@ -109,6 +117,30 @@ function computeAgeFromBirthday(birthdayIso: string): number | null {
   }
   if (age < 1 || age > 120) return null;
   return age;
+}
+
+function updateBirthdayYearForAge(birthdayIso: string, targetAge: number): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthdayIso)) return null;
+  if (!Number.isInteger(targetAge) || targetAge < 1 || targetAge > 120) return null;
+  const [, monthStr, dayStr] = birthdayIso.split('-');
+  const month = Number(monthStr);
+  const rawDay = Number(dayStr);
+  const today = new Date();
+  const hasPassedThisYear =
+    today.getMonth() + 1 > month ||
+    (today.getMonth() + 1 === month && today.getDate() >= rawDay);
+  const targetYear = today.getFullYear() - targetAge - (hasPassedThisYear ? 0 : 1);
+  if (targetYear < 1900 || targetYear > today.getFullYear()) return null;
+  const maxDayInMonth = new Date(targetYear, month, 0).getDate();
+  const safeDay = Math.min(rawDay, maxDayInMonth);
+  return `${targetYear}-${String(month).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+}
+
+interface LocationSuggestion {
+  label: string;
+  city: string;
+  state?: string;
+  country?: string;
 }
 
 export function LoginView({ onReplayStory }: LoginViewProps) {
@@ -131,12 +163,80 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [location, setLocation] = useState('');
+  const [locationSuggestions, setLocationSuggestions] = useState<LocationSuggestion[]>([]);
+  const [locationOpen, setLocationOpen] = useState(false);
+  const [locationLoading, setLocationLoading] = useState(false);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
+  const locationWrapRef = useRef<HTMLDivElement | null>(null);
+  const skipLocationSearchRef = useRef(false);
   const [gender, setGender] = useState('');
   const [age, setAge] = useState('');
   const [birthday, setBirthday] = useState('');
   const [bioNote, setBioNote] = useState('');
 
   const activeError = localError || authError;
+
+  // Live location autocomplete suggestions
+  useEffect(() => {
+    if (mode !== 'register') return;
+    if (skipLocationSearchRef.current) {
+      skipLocationSearchRef.current = false;
+      return;
+    }
+    const q = location.trim();
+    if (q.length < 2) {
+      setLocationSuggestions([]);
+      setLocationLoading(false);
+      setActiveSuggestionIdx(-1);
+      return;
+    }
+    const controller = new AbortController();
+    setLocationLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/locations/search?q=${encodeURIComponent(q)}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          setLocationSuggestions([]);
+          return;
+        }
+        const data = (await res.json()) as { suggestions?: LocationSuggestion[] };
+        const items = Array.isArray(data.suggestions) ? data.suggestions : [];
+        setLocationSuggestions(items);
+        setActiveSuggestionIdx(items.length > 0 ? 0 : -1);
+      } catch (err) {
+        if ((err as { name?: string }).name !== 'AbortError') {
+          setLocationSuggestions([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLocationLoading(false);
+      }
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [location, mode]);
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (locationWrapRef.current && !locationWrapRef.current.contains(e.target as Node)) {
+        setLocationOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, []);
+
+  const handleSelectLocation = (label: string) => {
+    skipLocationSearchRef.current = true;
+    setLocation(label);
+    setLocationSuggestions([]);
+    setLocationOpen(false);
+    setActiveSuggestionIdx(-1);
+  };
 
   const switchMode = (nextMode: 'register' | 'signin') => {
     setMode(nextMode);
@@ -146,11 +246,26 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
 
   const handleBirthdayChange = (value: string) => {
     setBirthday(value);
-    if (value && !age.trim()) {
-      const derived = computeAgeFromBirthday(value);
-      if (derived !== null) {
-        setAge(String(derived));
-      }
+    if (!value) {
+      setAge('');
+      return;
+    }
+    const derived = computeAgeFromBirthday(value);
+    setAge(derived !== null ? String(derived) : '');
+  };
+
+  const handleAgeChange = (value: string) => {
+    setAge(value);
+    const trimmed = value.trim();
+    if (!trimmed) {
+      // Resetting age clears the synced birthday too
+      setBirthday('');
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 120 && birthday) {
+      const shifted = updateBirthdayYearForAge(birthday, parsed);
+      if (shifted) setBirthday(shifted);
     }
   };
 
@@ -448,7 +563,7 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
               {mode === 'register' && (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
+                    <div ref={locationWrapRef} className="relative">
                       <label
                         htmlFor="auth-location"
                         className="block text-xs font-medium mb-1.5"
@@ -459,13 +574,94 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
                       <input
                         id="auth-location"
                         type="text"
-                        autoComplete="address-level2"
+                        autoComplete="off"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded={locationOpen && (locationSuggestions.length > 0 || locationLoading)}
+                        aria-controls="auth-location-listbox"
                         value={location}
-                        onChange={(e) => setLocation(e.target.value)}
+                        onFocus={() => setLocationOpen(true)}
+                        onChange={(e) => {
+                          setLocation(e.target.value);
+                          setLocationOpen(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!locationOpen || locationSuggestions.length === 0) {
+                            if (e.key === 'Escape') setLocationOpen(false);
+                            return;
+                          }
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setActiveSuggestionIdx((prev) => (prev + 1) % locationSuggestions.length);
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setActiveSuggestionIdx((prev) =>
+                              prev <= 0 ? locationSuggestions.length - 1 : prev - 1,
+                            );
+                          } else if (e.key === 'Enter' && activeSuggestionIdx >= 0) {
+                            e.preventDefault();
+                            handleSelectLocation(locationSuggestions[activeSuggestionIdx].label);
+                          } else if (e.key === 'Escape') {
+                            setLocationOpen(false);
+                          }
+                        }}
                         placeholder="City, Country"
                         maxLength={80}
-                        className="glass-input w-full rounded-2xl px-3.5 py-2.5 text-sm outline-none"
+                        className="glass-input w-full rounded-2xl px-3.5 py-2.5 pr-9 text-sm outline-none"
                       />
+                      {locationLoading && location.trim().length >= 2 && (
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin absolute right-3 top-[38px]"
+                          style={{ color: 'var(--text-muted)' }}
+                          aria-hidden="true"
+                        />
+                      )}
+
+                      {locationOpen && locationSuggestions.length > 0 && (
+                        <ul
+                          id="auth-location-listbox"
+                          role="listbox"
+                          className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-2xl border p-1.5 shadow-xl max-h-56 overflow-y-auto backdrop-blur-md"
+                          style={{
+                            backgroundColor: 'var(--bg-elevated)',
+                            borderColor: 'var(--border-strong)',
+                          }}
+                        >
+                          {locationSuggestions.map((s, idx) => {
+                            const active = idx === activeSuggestionIdx;
+                            return (
+                              <li key={s.label} role="option" aria-selected={active}>
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    handleSelectLocation(s.label);
+                                  }}
+                                  onMouseEnter={() => setActiveSuggestionIdx(idx)}
+                                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-sm transition-colors cursor-pointer"
+                                  style={{
+                                    backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                >
+                                  <MapPin
+                                    className="h-3.5 w-3.5 shrink-0"
+                                    style={{ color: active ? 'var(--accent)' : 'var(--text-muted)' }}
+                                  />
+                                  <span className="truncate">
+                                    <span className="font-medium">{s.city}</span>
+                                    {(s.state || s.country) && (
+                                      <span style={{ color: 'var(--text-muted)' }}>
+                                        {`, ${[s.state, s.country].filter(Boolean).join(', ')}`}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
                     </div>
 
                     <div>
@@ -515,7 +711,7 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
                         type="date"
                         value={birthday}
                         onChange={(e) => handleBirthdayChange(e.target.value)}
-                        max={new Date().toISOString().slice(0, 10)}
+                        max={getTodayLocalIso()}
                         className="glass-input w-full rounded-2xl px-3.5 py-2.5 text-sm outline-none"
                       />
                     </div>
@@ -535,7 +731,7 @@ export function LoginView({ onReplayStory }: LoginViewProps) {
                         max={120}
                         inputMode="numeric"
                         value={age}
-                        onChange={(e) => setAge(e.target.value)}
+                        onChange={(e) => handleAgeChange(e.target.value)}
                         placeholder="Your age"
                         className="glass-input w-full rounded-2xl px-3.5 py-2.5 text-sm outline-none tabular-nums"
                       />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Calendar,
@@ -11,7 +11,6 @@ import {
   PackageOpen,
   Plus,
   Send,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,14 +27,14 @@ import {
   type ReceivedFile,
   type SentFile,
 } from '../../shared/models';
-import { PREPARED_GIFTS, type PreparedGiftTemplate } from '../../shared/preparedGifts';
 import { playCozyChime } from '../studio/audioChime';
 import { MACCHIATO_SWATCHES } from '../../shared/palette';
 import { ColorSwatchPicker } from '../../components/ColorSwatchPicker';
 import { SendGiftModal } from './SendGiftModal';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ScrollBarControl } from '../../components/ScrollBarControl';
 
-type SectionTab = 'all' | 'prepared' | 'crafted' | 'received';
+type SectionTab = 'all' | 'crafted' | 'received';
 
 interface ReceivedFormState {
   title: string;
@@ -69,15 +68,17 @@ function makeDefaultReceivedForm(): ReceivedFormState {
   };
 }
 
-function GiftBoxIllustration({
+export function GiftBoxIllustration({
   wrappingColor,
   ribbonColor,
+  className = 'w-full h-36',
 }: {
   wrappingColor: string;
   ribbonColor: string;
+  className?: string;
 }) {
   return (
-    <svg viewBox="0 0 180 120" className="w-full h-36" aria-hidden="true">
+    <svg viewBox="0 0 180 120" className={className} aria-hidden="true">
       <ellipse cx="90" cy="102" rx="52" ry="8" fill="rgba(0,0,0,0.22)" />
       {/* Box base */}
       <rect x="46" y="48" width="88" height="52" rx="5" fill={wrappingColor} />
@@ -199,14 +200,6 @@ function GiftCard({
               “{gift.message}”
             </p>
           )}
-          {!received && gift.boundsJson && (
-            <p className="mt-2.5 text-xs font-mono-tabular" style={{ color: 'var(--text-muted)' }}>
-              Box {gift.boundsJson.width.toFixed(1)} × {gift.boundsJson.depth.toFixed(1)} ×{' '}
-              {gift.boundsJson.height.toFixed(1)}
-              <span aria-hidden="true"> · </span>
-              {gift.status === 'wrapped' ? 'Wrapped' : 'Draft'}
-            </p>
-          )}
         </div>
       </div>
 
@@ -278,6 +271,7 @@ export function GiftsGalleryView() {
   const [seasonFilter, setSeasonFilter] = useState<string>('all');
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
+  const periodScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -291,8 +285,6 @@ export function GiftsGalleryView() {
   const [receivedForm, setReceivedForm] = useState<ReceivedFormState>(makeDefaultReceivedForm);
   const [savingReceived, setSavingReceived] = useState(false);
   const [receivedError, setReceivedError] = useState<string | null>(null);
-  const [preparingId, setPreparingId] = useState<string | null>(null);
-  const [preparedCreatedIds, setPreparedCreatedIds] = useState<Record<string, GiftItem>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -517,63 +509,6 @@ export function GiftsGalleryView() {
     }
   };
 
-  const materializePreparedGift = async (
-    tpl: PreparedGiftTemplate,
-  ): Promise<GiftItem | null> => {
-    const existing = preparedCreatedIds[tpl.id];
-    if (existing && gifts.some((g) => g.id === existing.id)) {
-      return existing;
-    }
-    setPreparingId(tpl.id);
-    try {
-      const res = await api.createGift({
-        connectionId: null,
-        occasionId: null,
-        title: tpl.title,
-        message: tpl.message,
-        wrappingColor: tpl.wrappingColor,
-        ribbonColor: tpl.ribbonColor,
-        paddingLevel: tpl.paddingLevel,
-        sceneJson: tpl.sceneJson,
-        boundsJson: {
-          ...tpl.boundsJson,
-          customReason: tpl.occasionLabel,
-          season: getDefaultSeason(),
-          year: getDefaultYear(),
-        },
-        status: 'wrapped',
-      });
-      setPreparedCreatedIds((prev) => ({ ...prev, [tpl.id]: res.gift }));
-      setGifts((prev) => (prev.some((g) => g.id === res.gift.id) ? prev : [res.gift, ...prev]));
-      return res.gift;
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Unable to prepare this gift right now.',
-        'error',
-      );
-      return null;
-    } finally {
-      setPreparingId(null);
-    }
-  };
-
-  const handleSendPrepared = async (tpl: PreparedGiftTemplate) => {
-    playCozyChime('prepared');
-    const created = await materializePreparedGift(tpl);
-    if (created) {
-      setSendTarget(created);
-    }
-  };
-
-  const handleCustomizePrepared = async (tpl: PreparedGiftTemplate) => {
-    playCozyChime('select');
-    const created = await materializePreparedGift(tpl);
-    if (created) {
-      navigate(`/studio?giftId=${created.id}`);
-    }
-  };
-
-  const showPreparedSection = activeTab === 'all' || activeTab === 'prepared';
   const showCraftedSection = activeTab === 'all' || activeTab === 'crafted';
   const showReceivedSection = activeTab === 'all' || activeTab === 'received';
 
@@ -627,7 +562,6 @@ export function GiftsGalleryView() {
           {(
             [
               { id: 'all', label: `All (${gifts.length})` },
-              { id: 'prepared', label: `Prepared (${PREPARED_GIFTS.length})` },
               { id: 'crafted', label: `Crafted (${totalCrafted})` },
               { id: 'received', label: `Received (${totalReceived})` },
             ] as Array<{ id: SectionTab; label: string }>
@@ -771,7 +705,10 @@ export function GiftsGalleryView() {
                     <p className="text-[11px] font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>
                       Quick periods
                     </p>
-                    <div className="max-h-48 overflow-y-auto space-y-1">
+                    <div
+                      ref={periodScrollRef}
+                      className="max-h-48 overflow-y-auto space-y-1 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    >
                       <button
                         type="button"
                         onClick={() => {
@@ -820,6 +757,15 @@ export function GiftsGalleryView() {
                         );
                       })}
                     </div>
+                    <ScrollBarControl
+                      targetRef={periodScrollRef}
+                      orientation="vertical"
+                      label="periods"
+                      compact
+                      step={100}
+                      refreshKey={`${periodMenuOpen}-${periodPresets.length}`}
+                      className="pt-1.5"
+                    />
                   </div>
                 </div>
               </>
@@ -885,149 +831,6 @@ export function GiftsGalleryView() {
         </div>
       ) : (
         <div className="space-y-10">
-          {/* Prepared Gifts — Ready to Send Section */}
-          {showPreparedSection && (
-            <section className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2.5">
-                    <Sparkles className="h-5 w-5" style={{ color: 'var(--accent)' }} />
-                    <h2 className="font-display text-2xl font-semibold">
-                      Prepared Gifts
-                    </h2>
-                    <span
-                      className="font-mono-tabular text-xs font-semibold px-2 py-0.5 rounded-md"
-                      style={{
-                        backgroundColor: 'var(--bg-mantle)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      {PREPARED_GIFTS.length}
-                    </span>
-                  </div>
-                  <p className="mt-0.5 text-xs md:text-sm" style={{ color: 'var(--text-muted)' }}>
-                    Ready-made 3D gifts — click any card to hear a chime, send it directly, or customize it in the studio.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {PREPARED_GIFTS.map((tpl) => {
-                  const busy = preparingId === tpl.id;
-                  return (
-                    <div
-                      key={tpl.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => playCozyChime('select')}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          playCozyChime('select');
-                        }
-                      }}
-                      className="group rounded-2xl border overflow-hidden flex flex-col justify-between transition-all hover:border-[var(--accent)] hover:-translate-y-0.5 cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--bg-mantle)',
-                        borderColor: 'var(--border-hairline)',
-                      }}
-                    >
-                      <div>
-                        <div
-                          className="relative p-4 flex items-center justify-center border-b"
-                          style={{
-                            backgroundColor: 'var(--bg-surface)',
-                            borderColor: 'var(--border-hairline)',
-                          }}
-                        >
-                          <span
-                            className="absolute top-3 left-3 text-[11px] font-semibold px-2.5 py-1 rounded-md border"
-                            style={{
-                              backgroundColor: 'var(--bg-elevated)',
-                              borderColor: 'var(--border-hairline)',
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            {tpl.occasionLabel}
-                          </span>
-                          <span
-                            className="absolute top-3 right-3 text-[11px] font-semibold px-2 py-0.5 rounded-md font-mono-tabular"
-                            style={{
-                              backgroundColor: 'var(--bg-elevated)',
-                              color: 'var(--text-muted)',
-                            }}
-                          >
-                            {tpl.sceneJson.length} items
-                          </span>
-                          <GiftBoxIllustration
-                            wrappingColor={tpl.wrappingColor}
-                            ribbonColor={tpl.ribbonColor}
-                          />
-                        </div>
-                        <div className="p-5">
-                          <h3 className="font-display text-xl font-semibold truncate">
-                            {tpl.title}
-                          </h3>
-                          <p
-                            className="mt-1 text-xs leading-relaxed"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {tpl.tagline}
-                          </p>
-                          <p
-                            className="mt-2 text-sm line-clamp-2 leading-relaxed"
-                            style={{ color: 'var(--text-secondary)' }}
-                          >
-                            “{tpl.message}”
-                          </p>
-                        </div>
-                      </div>
-
-                      <div
-                        className="px-5 py-3.5 border-t flex items-center justify-between gap-2"
-                        style={{ borderColor: 'var(--border-hairline)' }}
-                      >
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleSendPrepared(tpl);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-60 transition-opacity hover:opacity-90"
-                          style={{
-                            backgroundColor: 'var(--accent)',
-                            color: 'var(--accent-contrast)',
-                          }}
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          <span>{busy ? 'Preparing...' : 'Send Directly'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleCustomizePrepared(tpl);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer whitespace-nowrap disabled:opacity-60 transition-colors hover:opacity-90"
-                          style={{
-                            borderColor: 'var(--border-strong)',
-                            backgroundColor: 'var(--bg-elevated)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                          <span>Customize</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
           {/* Gifts I've Received Section */}
           {showReceivedSection && (
             <section className="space-y-4">

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Calendar, Check, ChevronDown, RefreshCw, Sparkles } from 'lucide-react';
 import { useFestival } from '../../contexts/FestivalContext';
 import {
@@ -7,6 +7,7 @@ import {
   type FestivalUserPreference,
 } from '../../shared/festivals';
 import { FESTIVAL_THEMES, FESTIVAL_THEME_ORDER } from './themes';
+import { ScrollBarControl } from '../../components/ScrollBarControl';
 
 export function FestivalThemeSelector() {
   const {
@@ -23,6 +24,7 @@ export function FestivalThemeSelector() {
     refreshFestivals,
   } = useFestival();
   const [open, setOpen] = useState(false);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   const indicatorLabel = (() => {
     if (preference === 'default') return 'Default theme';
@@ -200,7 +202,10 @@ export function FestivalThemeSelector() {
             </div>
 
             {/* Available Festival Themes */}
-            <div className="p-2 max-h-60 overflow-y-auto space-y-0.5">
+            <div
+              ref={listScrollRef}
+              className="p-2 max-h-60 overflow-y-auto space-y-0.5 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
               <p
                 className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold"
                 style={{ color: 'var(--text-muted)' }}
@@ -242,6 +247,16 @@ export function FestivalThemeSelector() {
                 );
               })}
             </div>
+            <ScrollBarControl
+              targetRef={listScrollRef}
+              orientation="vertical"
+              label="festival themes"
+              compact
+              step={120}
+              refreshKey={open}
+              className="py-1.5 border-t"
+              style={{ borderColor: 'var(--border-hairline)' }}
+            />
           </div>
         </>
       )}

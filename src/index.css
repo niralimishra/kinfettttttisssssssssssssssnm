@@ -650,3 +650,40 @@ html[data-festival='valentines'] .btn-mauve:hover:not(:disabled) {
   background-color: #a3154b;
   filter: brightness(1.04);
 }
+
+@keyframes gift-drawer-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.96);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.005);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gift-bar-rise {
+  0% {
+    transform: scaleY(0.15);
+    opacity: 0.4;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.animate-gift-drop {
+  animation: gift-drawer-drop 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform-origin: top right;
+}
+
+.animate-gift-bar {
+  animation: gift-bar-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: bottom center;
+}
+

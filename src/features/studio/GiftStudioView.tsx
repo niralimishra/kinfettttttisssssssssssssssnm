@@ -11,8 +11,6 @@ import {
   ArrowUpRight,
   Box,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Circle,
   Copy,
@@ -46,6 +44,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { SendGiftModal } from '../gifts/SendGiftModal';
+import { GiftBoxIllustration } from '../gifts/GiftsGalleryView';
 import { useAuth } from '../../contexts/AuthContext';
 import { useFestival } from '../../contexts/FestivalContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -55,11 +54,13 @@ import {
   FESTIVAL_CATALOG_LABELS,
   FESTIVAL_GIFT_CATALOG,
 } from '../../shared/festivalCatalog';
+import { PREPARED_GIFTS, type PreparedGiftTemplate } from '../../shared/preparedGifts';
 import {
   BASE_SHAPE_OPTIONS,
   MODEL_CATALOG,
   OBJECT_SHAPE_OPTIONS,
   PADDING_VALUES,
+  inferSeasonFromMonth,
   type BaseShape,
   type ConnectionItem,
   type DioramaObjectData,
@@ -78,6 +79,7 @@ import {
   getOccasionPalette,
 } from '../../shared/palette';
 import { ColorSwatchPicker } from '../../components/ColorSwatchPicker';
+import { ScrollBarControl } from '../../components/ScrollBarControl';
 import {
   DioramaCanvas,
   type DioramaCanvasHandle,
@@ -88,7 +90,7 @@ import { playCozyChime } from './audioChime';
 import { ModelPreviewThumb } from './ModelPreviewThumb';
 import { FestivalAmbientOverlay } from '../festivals/FestivalDecorations';
 
-type DockTab = 'objects' | 'base' | 'edit' | 'colors' | 'wrap';
+type DockTab = 'objects' | 'prepared' | 'base' | 'edit' | 'colors' | 'wrap';
 
 function createDefaultStarterScene(): DioramaObjectData[] {
   return [
@@ -192,17 +194,80 @@ export function GiftStudioView() {
   const [snowEnabled, setSnowEnabled] = useState<boolean>(() => activeThemeId !== 'default');
   const [particleOverride, setParticleOverride] = useState<FestivalThemeId | null>(null);
   const [lockRatio, setLockRatio] = useState(false);
-  const [activeTab, setActiveTab] = useState<DockTab>('objects');
+  const tabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<DockTab>(() =>
+    tabParam === 'prepared' ? 'prepared' : 'objects',
+  );
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<ModelCategory | 'all'>('all');
   const [festivalFilter, setFestivalFilter] = useState<FestivalThemeId | 'all' | 'classic'>(() =>
     activeThemeId !== 'default' ? activeThemeId : 'all',
   );
+  const [draggingCatalogItem, setDraggingCatalogItem] = useState<
+    (ModelCatalogItem & { id?: string }) | null
+  >(null);
+  const catalogDragRef = useRef<{
+    item: ModelCatalogItem & { id?: string };
+    startX: number;
+    startY: number;
+    started3D: boolean;
+  } | null>(null);
+  const suppressCatalogClickRef = useRef(false);
+  const handleAddObjectRef = useRef<
+    (
+      modelOrItem: ModelType | ModelCatalogItem,
+      dropPosition?: [number, number, number],
+    ) => void
+  >(() => {});
+  const [preparingId, setPreparingId] = useState<string | null>(null);
+  const [preparedCreatedIds, setPreparedCreatedIds] = useState<Record<string, number>>({});
+  const [unwrapHint, setUnwrapHint] = useState(false);
+  const unwrapHintTimerRef = useRef<number | null>(null);
   const [objectSearch, setObjectSearch] = useState('');
   const [otherFestivalsPos, setOtherFestivalsPos] = useState<{ left: number; bottom: number } | null>(null);
 
   // Draggable Show/Hide Controls handle state
   const studioRootRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const quickBarRef = useRef<HTMLDivElement | null>(null);
+  const quickEditIdRef = useRef<string | null>(null);
+  const [quickEdit, setQuickEdit] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    activeAction: GizmoMode | null;
+  } | null>(null);
+  quickEditIdRef.current = quickEdit?.id ?? null;
+
+  const positionQuickBar = useCallback((x: number, y: number, visible: boolean) => {
+    const bar = quickBarRef.current;
+    const vp = viewportRef.current;
+    if (!bar || !vp) return;
+    if (!visible) {
+      bar.style.opacity = '0';
+      bar.style.pointerEvents = 'none';
+      return;
+    }
+    const vw = vp.clientWidth || 800;
+    const vh = vp.clientHeight || 500;
+    const halfW = (bar.offsetWidth || 280) / 2;
+    const barH = bar.offsetHeight || 48;
+    const clampedX = Math.max(halfW + 10, Math.min(vw - halfW - 10, x));
+    const clampedY = Math.max(barH + 14, Math.min(vh - 14, y - 10));
+    bar.style.left = `${clampedX}px`;
+    bar.style.top = `${clampedY}px`;
+    bar.style.opacity = '1';
+    bar.style.pointerEvents = 'auto';
+  }, []);
+
+  useEffect(() => {
+    if (!quickEdit) return;
+    const id = window.requestAnimationFrame(() => {
+      const pos = canvasRef.current?.getObjectScreenPosition(quickEdit.id);
+      if (pos) positionQuickBar(pos.x, pos.y, true);
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [quickEdit, positionQuickBar]);
   const [controlsTogglePos, setControlsTogglePos] = useState<{ x: number; y: number } | null>(null);
   const [draggingToggle, setDraggingToggle] = useState(false);
   const toggleDragRef = useRef<{
@@ -232,16 +297,13 @@ export function GiftStudioView() {
     }
   }, []);
 
-  // Centered scrollbar state for the horizontal gift catalog & tab content area
+  // Refs for scrollable containers managed by ScrollBarControl
   const catalogScrollRef = useRef<HTMLDivElement | null>(null);
+  const preparedScrollRef = useRef<HTMLDivElement | null>(null);
+  const dockTabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const categoryScrollRef = useRef<HTMLDivElement | null>(null);
+  const otherFestivalsScrollRef = useRef<HTMLDivElement | null>(null);
   const tabContentScrollRef = useRef<HTMLDivElement | null>(null);
-  const [catalogScrollState, setCatalogScrollState] = useState({
-    ratio: 0,
-    thumbPct: 100,
-    canScroll: false,
-  });
-  const [tabCanScrollDown, setTabCanScrollDown] = useState(false);
-  const [tabScrollPct, setTabScrollPct] = useState(0);
 
   // Festivals pinned up front: happening now or ended within 10 days (late gifts), plus the single next festival
   // if it starts within 30 days. Everything else goes under "Other festivals".
@@ -464,8 +526,15 @@ export function GiftStudioView() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isUnwrapViewer, isWrapped, selectedId, objects, baseSize, commitSnapshot]);
 
-  const handleAddObject = (modelOrItem: ModelType | ModelCatalogItem) => {
-    if (isWrapped) handleUnwrapPreview();
+  const handleAddObject = (
+    modelOrItem: ModelType | ModelCatalogItem,
+    dropPosition?: [number, number, number],
+  ) => {
+    if (isWrapped) {
+      setIsWrapped(false);
+      setIsAnimatingWrap(false);
+      canvasRef.current?.clearWrapBox();
+    }
     const meta =
       typeof modelOrItem === 'string'
         ? MODEL_CATALOG.find((m) => m.type === modelOrItem) ??
@@ -473,16 +542,53 @@ export function GiftStudioView() {
         : modelOrItem;
     if (!meta) return;
 
-    const ringAngle = (objects.length * 1.15) % (Math.PI * 2);
-    const radius = objects.length === 0 ? 0 : Math.min(2.6 * baseSize, 0.8 + (objects.length % 4) * 0.52);
-    const x = Number((Math.cos(ringAngle) * radius).toFixed(2));
-    const z = Number((Math.sin(ringAngle) * radius).toFixed(2));
+    let x: number;
+    let y: number;
+    let z: number;
+    if (dropPosition) {
+      [x, y, z] = dropPosition;
+    } else {
+      // Pick the clearest open spot facing the camera so clicked gifts never hide behind other items
+      const limit = 2.4 * baseSize;
+      const candidates: Array<[number, number]> = [
+        [0, 1.35 * baseSize],
+        [-1.15 * baseSize, 1.45 * baseSize],
+        [1.15 * baseSize, 1.45 * baseSize],
+        [0, 0.25 * baseSize],
+        [-1.75 * baseSize, 0.65 * baseSize],
+        [1.75 * baseSize, 0.65 * baseSize],
+        [-0.75 * baseSize, 1.95 * baseSize],
+        [0.75 * baseSize, 1.95 * baseSize],
+        [-1.4 * baseSize, -0.45 * baseSize],
+        [1.4 * baseSize, -0.45 * baseSize],
+      ];
+      let best: [number, number] = [0, 1.2 * baseSize];
+      let bestScore = -Infinity;
+      for (const [cx, cz] of candidates) {
+        const sx = Math.max(-limit, Math.min(limit, cx));
+        const sz = Math.max(-limit, Math.min(limit, cz));
+        let minDist = 99;
+        for (const existing of objects) {
+          const d = Math.hypot(existing.position[0] - sx, existing.position[2] - sz);
+          if (d < minDist) minDist = d;
+        }
+        // Favor open space and slightly prefer the front half facing the camera
+        const score = minDist + sz * 0.14;
+        if (score > bestScore) {
+          bestScore = score;
+          best = [sx, sz];
+        }
+      }
+      x = Number(best[0].toFixed(2));
+      y = 0;
+      z = Number(best[1].toFixed(2));
+    }
 
     const item: DioramaObjectData = {
       instanceId: makeInstanceId(),
       modelType: meta.type,
-      position: [x, 0, z],
-      rotation: [0, Number((-ringAngle).toFixed(2)), 0],
+      position: [x, y, z],
+      rotation: [0, 0, 0],
       scale: [meta.defaultScale, meta.defaultScale, meta.defaultScale],
       color: meta.defaultColor,
       secondaryColor: meta.defaultSecondaryColor ?? '#f5a97f',
@@ -492,7 +598,183 @@ export function GiftStudioView() {
     commitSnapshot(objects);
     setObjects((prev) => [...prev, item]);
     setSelectedId(item.instanceId);
+    if (dropPosition) {
+      setGizmoMode('translate');
+    }
     playCozyChime('place');
+  };
+  handleAddObjectRef.current = handleAddObject;
+
+  // Pointer-based catalog dragging: NEVER spawns a flat 2D browser drag ghost —
+  // only the real 3D gift model glides live on the base shape.
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = catalogDragRef.current;
+      if (!drag) return;
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const rect = vp.getBoundingClientRect();
+      const insideViewport =
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (!drag.started3D) {
+        const moveDist = Math.hypot(dx, dy);
+        const draggedUpward = dy < -6 || (dy < -3 && moveDist > 8);
+        if (!insideViewport && !draggedUpward) return;
+        drag.started3D = true;
+        suppressCatalogClickRef.current = true;
+        setDraggingCatalogItem(drag.item);
+        document.body.style.cursor = 'grabbing';
+      }
+      e.preventDefault();
+      canvasRef.current?.previewDropAt(e.clientX, e.clientY, {
+        type: drag.item.type,
+        color: drag.item.defaultColor,
+        secondaryColor: drag.item.defaultSecondaryColor,
+        defaultScale: drag.item.defaultScale,
+      });
+    };
+
+    const finishDrag = (e: PointerEvent, allowDrop: boolean) => {
+      const drag = catalogDragRef.current;
+      if (!drag) return;
+      catalogDragRef.current = null;
+      document.body.style.cursor = '';
+      if (!drag.started3D) return;
+
+      const vp = viewportRef.current;
+      const rect = vp?.getBoundingClientRect();
+      const overViewport = Boolean(
+        allowDrop &&
+          rect &&
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom + 14,
+      );
+      const dropPos = overViewport
+        ? (canvasRef.current?.previewDropAt(e.clientX, e.clientY) ?? undefined)
+        : undefined;
+      canvasRef.current?.clearDropPreview(Boolean(overViewport && dropPos));
+      setDraggingCatalogItem(null);
+      if (overViewport && dropPos) {
+        handleAddObjectRef.current(drag.item, dropPos);
+      }
+      window.setTimeout(() => {
+        suppressCatalogClickRef.current = false;
+      }, 60);
+    };
+
+    const onPointerUp = (e: PointerEvent) => finishDrag(e, true);
+    const onPointerCancel = (e: PointerEvent) => finishDrag(e, false);
+
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    return () => {
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }, []);
+
+  const triggerUnwrapHint = useCallback(() => {
+    setUnwrapHint(true);
+    if (unwrapHintTimerRef.current) window.clearTimeout(unwrapHintTimerRef.current);
+    unwrapHintTimerRef.current = window.setTimeout(() => setUnwrapHint(false), 2000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (unwrapHintTimerRef.current) window.clearTimeout(unwrapHintTimerRef.current);
+    };
+  }, []);
+
+  const handleLoadPreparedTemplate = (tpl: PreparedGiftTemplate) => {
+    commitSnapshot(objects);
+    const clonedObjects = tpl.sceneJson.map((obj) => ({
+      ...obj,
+      instanceId: makeInstanceId(),
+      position: [...obj.position] as [number, number, number],
+      rotation: [...obj.rotation] as [number, number, number],
+      scale: [...obj.scale] as [number, number, number],
+    }));
+    setObjects(clonedObjects);
+    setSelectedId(null);
+    setEditingGiftId(null);
+    receivedGiftIdRef.current = null;
+    setIsWrapped(false);
+    setIsAnimatingWrap(false);
+    setComputedBounds(null);
+    canvasRef.current?.clearWrapBox();
+    setTitle(tpl.title);
+    setMessage(tpl.message);
+    setWrappingColor(tpl.wrappingColor);
+    setRibbonColor(tpl.ribbonColor);
+    setPaddingLevel(tpl.paddingLevel);
+    setBaseShape(tpl.baseShape);
+    setBaseSize(tpl.baseSize);
+    setBaseSideColor(tpl.baseColor);
+    setBaseTopColor(tpl.baseTopColor);
+    if (typeof tpl.boundsJson.snowDepth === 'number') {
+      setSnowDepth(tpl.boundsJson.snowDepth);
+    }
+    const matchedOcc = occasions.find(
+      (o) => o.name.toLowerCase() === tpl.occasionLabel.toLowerCase(),
+    );
+    if (matchedOcc) {
+      setOccasionId(String(matchedOcc.id));
+      setCustomReason('');
+    } else {
+      setOccasionId(CUSTOM_REASON);
+      setCustomReason(tpl.occasionLabel);
+    }
+    playCozyChime('prepared');
+    showToast(`Loaded "${tpl.title}" onto your base shape. Drag items to customize!`);
+  };
+
+  const handleSendPreparedTemplate = async (tpl: PreparedGiftTemplate) => {
+    playCozyChime('prepared');
+    const existingId = preparedCreatedIds[tpl.id];
+    if (existingId) {
+      setSendTarget({ id: existingId, title: tpl.title });
+      return;
+    }
+    setPreparingId(tpl.id);
+    try {
+      const now = new Date();
+      const res = await api.createGift({
+        connectionId: null,
+        occasionId: null,
+        title: tpl.title,
+        message: tpl.message,
+        wrappingColor: tpl.wrappingColor,
+        ribbonColor: tpl.ribbonColor,
+        paddingLevel: tpl.paddingLevel,
+        sceneJson: tpl.sceneJson,
+        boundsJson: {
+          ...tpl.boundsJson,
+          customReason: tpl.occasionLabel,
+          season: inferSeasonFromMonth(now.getMonth()),
+          year: now.getFullYear(),
+        },
+        status: 'wrapped',
+      });
+      setPreparedCreatedIds((prev) => ({ ...prev, [tpl.id]: res.gift.id }));
+      setSendTarget({ id: res.gift.id, title: tpl.title });
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to prepare this gift right now.',
+        'error',
+      );
+    } finally {
+      setPreparingId(null);
+    }
   };
 
   const handleObjectTransform = useCallback(
@@ -653,10 +935,13 @@ export function GiftStudioView() {
   const handleRotateStep = (delta: number) => {
     if (!selectedObj) return;
     commitSnapshot(objects);
+    let nextY = selectedObj.rotation[1] + delta;
+    while (nextY > Math.PI) nextY -= Math.PI * 2;
+    while (nextY < -Math.PI) nextY += Math.PI * 2;
     handleObjectTransform(selectedObj.instanceId, {
       rotation: [
         selectedObj.rotation[0],
-        Number((selectedObj.rotation[1] + delta).toFixed(3)),
+        Number(nextY.toFixed(3)),
         selectedObj.rotation[2],
       ],
     });
@@ -675,16 +960,6 @@ export function GiftStudioView() {
     if (!selectedObj) return;
     commitSnapshot(objects);
     handleObjectTransform(selectedObj.instanceId, { rotation: [0, 0, 0] });
-  };
-
-  const selectGizmoMode = (mode: GizmoMode) => {
-    setGizmoMode(mode);
-    if (!selectedId && objects.length > 0) {
-      setSelectedId(objects[0].instanceId);
-    }
-    if (!dockCollapsed && activeTab !== 'edit') {
-      setActiveTab('edit');
-    }
   };
 
   const handleWrapPresent = () => {
@@ -904,45 +1179,6 @@ export function GiftStudioView() {
     ? allCatalogItems.find((m) => m.type === selectedObj.modelType)
     : null;
 
-  const updateCatalogScroll = useCallback(() => {
-    const el = catalogScrollRef.current;
-    if (!el) return;
-    const max = el.scrollWidth - el.clientWidth;
-    if (max <= 4) {
-      setCatalogScrollState({ ratio: 0, thumbPct: 100, canScroll: false });
-      return;
-    }
-    const thumbPct = Math.max(18, Math.min(90, (el.clientWidth / el.scrollWidth) * 100));
-    setCatalogScrollState({
-      ratio: Math.max(0, Math.min(1, el.scrollLeft / max)),
-      thumbPct,
-      canScroll: true,
-    });
-  }, []);
-
-  const updateTabContentScroll = useCallback(() => {
-    const el = tabContentScrollRef.current;
-    if (!el) return;
-    const max = el.scrollHeight - el.clientHeight;
-    setTabCanScrollDown(max > 8 && el.scrollTop < max - 4);
-    setTabScrollPct(max > 8 ? Math.max(0, Math.min(1, el.scrollTop / max)) : 0);
-  }, []);
-
-  useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      updateCatalogScroll();
-      updateTabContentScroll();
-    });
-    const onResize = () => {
-      updateCatalogScroll();
-      updateTabContentScroll();
-    };
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.cancelAnimationFrame(id);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [activeTab, dockCollapsed, filteredCatalog.length, selectedId, updateCatalogScroll, updateTabContentScroll]);
 
   const handleTogglePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
@@ -1006,7 +1242,10 @@ export function GiftStudioView() {
       style={{ backgroundColor: 'var(--bg-canvas)' }}
     >
       {/* Unobstructed 3D Viewport Area — always sits completely above the dock */}
-      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+      <div
+        ref={viewportRef}
+        className="relative flex-1 min-h-0 w-full overflow-hidden"
+      >
         <DioramaCanvas
           ref={canvasRef}
           objects={objects}
@@ -1033,17 +1272,285 @@ export function GiftStudioView() {
           }}
           onSelect={(id) => {
             setSelectedId(id);
-            if (id) {
+            if (!id) {
+              setQuickEdit(null);
+            } else {
+              setQuickEdit((prev) => (prev && prev.id !== id ? null : prev));
               playCozyChime('select');
-              if (activeTab === 'objects' || activeTab === 'base') {
-                setActiveTab('edit');
-              }
             }
           }}
+          onObjectDoubleClick={(id, screenPos) => {
+            setSelectedId(id);
+            playCozyChime('select');
+            const vp = viewportRef.current;
+            const vw = vp?.clientWidth ?? 800;
+            const vh = vp?.clientHeight ?? 500;
+            const x = Math.max(150, Math.min(vw - 150, screenPos.x));
+            const y = Math.max(66, Math.min(vh - 16, screenPos.y - 10));
+            setQuickEdit({ id, x, y, activeAction: null });
+          }}
+          onObjectScreenAnchor={(id, screenPos) => {
+            if (quickEditIdRef.current !== id) return;
+            positionQuickBar(screenPos.x, screenPos.y, screenPos.visible);
+          }}
           onObjectTransform={handleObjectTransform}
+          onWrapBoxDoubleClick={() => {
+            if (isWrapped && !isAnimatingWrap) {
+              handleUnwrapPreview();
+            }
+          }}
           onContextStatusChange={setContextLost}
         />
         {snowEnabled && <FestivalAmbientOverlay contained />}
+
+        {/* Floating Gift Action Bar (appears directly above double-clicked 3D gift) */}
+        {!isUnwrapViewer &&
+          !isWrapped &&
+          quickEdit &&
+          selectedObj &&
+          selectedObj.instanceId === quickEdit.id && (
+            <div
+              ref={quickBarRef}
+              role="toolbar"
+              aria-label={`Actions for ${selectedMeta?.name ?? 'gift'}`}
+              className="absolute z-20 -translate-x-1/2 -translate-y-full rounded-xl border p-1.5 shadow-xl pointer-events-auto"
+              style={{
+                left: `${quickEdit.x}px`,
+                top: `${quickEdit.y}px`,
+                backgroundColor:
+                  theme === 'macchiato' ? '#e6eff2' : '#292c3c',
+                borderColor: 'var(--accent)',
+                color: 'var(--text-primary)',
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-1 whitespace-nowrap">
+                {(
+                  [
+                    ['translate', 'Move', Move],
+                    ['scale', 'Resize', Scaling],
+                    ['rotate', 'Rotate', RotateCw],
+                  ] as const
+                ).map(([mode, label, Icon]) => {
+                  const active = quickEdit.activeAction === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        setGizmoMode(mode);
+                        setQuickEdit((prev) =>
+                          prev ? { ...prev, activeAction: mode } : prev,
+                        );
+                        playCozyChime('select');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--accent)' : 'var(--bg-surface)',
+                        borderColor: active ? 'var(--accent)' : 'var(--border-hairline)',
+                        color: active ? 'var(--accent-contrast)' : 'var(--text-primary)',
+                      }}
+                    >
+                      <Icon className="h-3 w-3" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDeleteSelected();
+                    setQuickEdit(null);
+                    playCozyChime('select');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border cursor-pointer transition-colors hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--danger)',
+                  }}
+                  title="Delete gift"
+                  aria-label="Delete gift"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Delete</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setQuickEdit(null)}
+                  className="p-1 rounded-lg opacity-65 hover:opacity-100 cursor-pointer"
+                  aria-label="Close actions"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {quickEdit.activeAction === 'translate' && (
+                <div
+                  className="mt-1.5 pt-1.5 border-t space-y-1"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="shrink-0">Lift</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={3.2}
+                      step={0.05}
+                      value={selectedObj.position[1]}
+                      onChange={(e) => handleElevationChange(Number(e.target.value))}
+                      className="flex-1 min-w-[90px] accent-[var(--accent)]"
+                    />
+                    <span className="font-mono-tabular w-8 text-right">
+                      {selectedObj.position[1].toFixed(2)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCenterSelected}
+                      className="px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-pointer shrink-0"
+                      style={{
+                        borderColor: 'var(--border-hairline)',
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      Center
+                    </button>
+                  </div>
+                  <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                    Drag gift freely in 360° on the base (Shift+drag to lift).
+                  </p>
+                </div>
+              )}
+
+              {quickEdit.activeAction === 'rotate' && (
+                <div
+                  className="mt-1.5 pt-1.5 border-t flex items-center gap-1.5 text-[11px]"
+                  style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleRotateStep(-Math.PI / 4)}
+                    className="px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-pointer shrink-0"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                    title="Rotate left 45°"
+                  >
+                    -45°
+                  </button>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={(((Math.round((selectedObj.rotation[1] * 180) / Math.PI) + 540) % 360) - 180)}
+                    onChange={(e) => handleRotationAxis('y', Number(e.target.value))}
+                    className="flex-1 min-w-[90px] accent-[var(--warm)]"
+                    aria-label="Rotate angle"
+                  />
+                  <span className="font-mono-tabular w-8 text-right">
+                    {(((Math.round((selectedObj.rotation[1] * 180) / Math.PI) + 540) % 360) - 180)}°
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRotateStep(Math.PI / 4)}
+                    className="px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-pointer shrink-0"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                    title="Rotate right 45°"
+                  >
+                    +45°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetRotation}
+                    className="p-1 rounded border cursor-pointer shrink-0"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                    title="Reset angle"
+                    aria-label="Reset angle"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+              {quickEdit.activeAction === 'scale' && (
+                <div
+                  className="mt-1.5 pt-1.5 border-t flex items-center gap-1.5 text-[11px]"
+                  style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = Math.max(0.35, Number((selectedObj.scale[0] - 0.1).toFixed(2)));
+                      handleScaleAxis('all', next);
+                    }}
+                    className="px-2 py-0.5 rounded border text-xs font-semibold cursor-pointer shrink-0"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                    aria-label="Make smaller"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    min={0.35}
+                    max={2.4}
+                    step={0.05}
+                    value={Number(((selectedObj.scale[0] + selectedObj.scale[1] + selectedObj.scale[2]) / 3).toFixed(2))}
+                    onChange={(e) => handleScaleAxis('all', Number(e.target.value))}
+                    className="flex-1 min-w-[90px] accent-[var(--accent)]"
+                    aria-label="Resize gift"
+                  />
+                  <span className="font-mono-tabular w-9 text-right">
+                    {((selectedObj.scale[0] + selectedObj.scale[1] + selectedObj.scale[2]) / 3).toFixed(2)}×
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = Math.min(2.4, Number((selectedObj.scale[0] + 0.1).toFixed(2)));
+                      handleScaleAxis('all', next);
+                    }}
+                    className="px-2 py-0.5 rounded border text-xs font-semibold cursor-pointer shrink-0"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
+                    aria-label="Make larger"
+                  >
+                    +
+                  </button>
+                </div>
+              )}
+
+              {/* Downward pointer arrow anchored toward the gift */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/2 -bottom-[7px] -translate-x-1/2 w-3 h-3 rotate-45 border-r border-b"
+                style={{
+                  backgroundColor: theme === 'macchiato' ? '#e6eff2' : '#292c3c',
+                  borderColor: 'var(--accent)',
+                }}
+              />
+            </div>
+          )}
 
       {contextLost && (
         <div
@@ -1077,70 +1584,50 @@ export function GiftStudioView() {
         </div>
       )}
 
-      {/* Minimal Top-Left Context Label + Placement Guide */}
+      {/* Minimal Top-Left Guide Button */}
       <div className="absolute top-4 left-4 z-10 flex flex-col items-start gap-2 pointer-events-auto max-w-[310px]">
-        <div
-          className="rounded-xl border px-4 py-2.5 shadow-lg backdrop-blur-md"
-          style={{
-            backgroundColor: isPinkStudioTheme ? 'rgba(255, 224, 236, 0.94)' : 'var(--bg-mantle)',
-            borderColor: isPinkStudioTheme ? '#f5a6c7' : 'var(--border-hairline)',
-            color: isPinkStudioTheme ? '#4a1f2e' : 'var(--text-primary)',
-          }}
-        >
-          <div className="flex items-center justify-between gap-3">
-            <p className="font-display text-base font-semibold leading-tight truncate max-w-[200px]">
-              {title || 'Untitled Diorama'}
-            </p>
-            {!isUnwrapViewer && (
-              <button
-                type="button"
-                onClick={() => {
-                  playCozyChime('select');
-                  setGuideOpen((prev) => !prev);
-                }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border cursor-pointer shrink-0 transition-opacity hover:opacity-100 opacity-90"
-                style={{
-                  borderColor: isPinkStudioTheme ? '#e88bb4' : 'var(--border-strong)',
-                  backgroundColor: guideOpen
-                    ? 'var(--accent)'
-                    : isPinkStudioTheme
-                      ? 'rgba(255, 245, 249, 0.95)'
-                      : 'var(--bg-surface)',
-                  color: guideOpen
-                    ? 'var(--accent-contrast)'
-                    : isPinkStudioTheme
-                      ? '#4a1f2e'
-                      : 'var(--text-primary)',
-                }}
-                aria-expanded={guideOpen}
-              >
-                <HelpCircle className="h-3 w-3" />
-                <span>Guide</span>
-              </button>
-            )}
+        {!isUnwrapViewer ? (
+          <button
+            type="button"
+            onClick={() => {
+              playCozyChime('select');
+              setGuideOpen((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shadow-lg backdrop-blur-md cursor-pointer transition-opacity hover:opacity-100 opacity-95"
+            style={{
+              borderColor: guideOpen
+                ? 'var(--accent)'
+                : isPinkStudioTheme
+                  ? '#f5a6c7'
+                  : 'var(--border-hairline)',
+              backgroundColor: guideOpen
+                ? 'var(--accent)'
+                : isPinkStudioTheme
+                  ? 'rgba(255, 224, 236, 0.94)'
+                  : 'var(--bg-mantle)',
+              color: guideOpen
+                ? 'var(--accent-contrast)'
+                : isPinkStudioTheme
+                  ? '#4a1f2e'
+                  : 'var(--text-primary)',
+            }}
+            aria-expanded={guideOpen}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+            <span>Guide</span>
+          </button>
+        ) : isWrapped ? (
+          <div
+            className="rounded-xl border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-md"
+            style={{
+              backgroundColor: isPinkStudioTheme ? 'rgba(255, 224, 236, 0.94)' : 'var(--bg-mantle)',
+              borderColor: isPinkStudioTheme ? '#f5a6c7' : 'var(--border-hairline)',
+              color: isPinkStudioTheme ? '#5c283b' : 'var(--text-secondary)',
+            }}
+          >
+            Double-click the gift box to unwrap it
           </div>
-          <p
-            className="mt-0.5 text-xs capitalize"
-            style={{ color: isPinkStudioTheme ? '#7a3b52' : 'var(--text-muted)' }}
-          >
-            {baseShape} base
-            <span aria-hidden="true"> · </span>
-            <span className="font-mono-tabular">{objects.length}</span>{' '}
-            {objects.length === 1 ? 'object' : 'objects'}
-            {selectedMeta && (
-              <>
-                <span aria-hidden="true"> · </span>
-                {selectedMeta.name}
-              </>
-            )}
-          </p>
-          <p
-            className="mt-1 text-[11px]"
-            style={{ color: isPinkStudioTheme ? '#5c283b' : 'var(--text-secondary)' }}
-          >
-            Click a gift to move in any direction · Drag space to pan
-          </p>
-        </div>
+        ) : null}
 
         {!isUnwrapViewer && guideOpen && (
           <div
@@ -1165,16 +1652,16 @@ export function GiftStudioView() {
             </div>
             <ol className="list-decimal list-inside space-y-1" style={{ color: 'var(--text-secondary)' }}>
               <li>
-                <strong style={{ color: 'var(--text-primary)' }}>Add gifts:</strong> Tap any item in the <strong>Gifts</strong> tray below to place it.
+                <strong style={{ color: 'var(--text-primary)' }}>Drag or add gifts:</strong> Drag any gift from the <strong>Gifts</strong> tray directly onto the base shape (or tap it to add).
               </li>
               <li>
-                <strong style={{ color: 'var(--text-primary)' }}>Move in any direction:</strong> Click a gift, then drag it freely in <strong>360°</strong> (including diagonals). Hold <strong>Shift + drag</strong> or use the <strong>Lift</strong> slider to raise it up &amp; down.
+                <strong style={{ color: 'var(--text-primary)' }}>Double-click any gift:</strong> Opens <strong>Move</strong> (360° drag), <strong>Resize</strong>, <strong>Rotate</strong>, and <strong>Delete</strong> right above the gift.
               </li>
               <li>
-                <strong style={{ color: 'var(--text-primary)' }}>Precision pad:</strong> Use the 8-way compass arrows in <strong>Size &amp; Shape</strong> (or keyboard arrow keys) for small nudges.
+                <strong style={{ color: 'var(--text-primary)' }}>Prepared templates:</strong> Open the <strong>Prepared</strong> tab for ready-made 3D gifts you can load or send right away.
               </li>
               <li>
-                <strong style={{ color: 'var(--text-primary)' }}>Camera &amp; wrap:</strong> Double-click &amp; drag empty space to orbit, then open <strong>Wrap &amp; Save</strong> to tie the ribbon.
+                <strong style={{ color: 'var(--text-primary)' }}>Wrap &amp; unwrap:</strong> Double-click &amp; drag empty space to orbit. After wrapping, <strong>double-click the gift box</strong> to unwrap it.
               </li>
             </ol>
             <button
@@ -1248,56 +1735,42 @@ export function GiftStudioView() {
               </option>
             ))}
           </select>
-
-          <div
-            className="w-px h-5 mx-0.5 shrink-0"
-            style={{ backgroundColor: 'var(--border-hairline)' }}
-            aria-hidden="true"
-          />
-
-          {(
-            [
-              ['translate', 'Move', Move],
-              ['rotate', 'Rotate', RotateCw],
-              ['scale', 'Resize', Scaling],
-            ] as const
-          ).map(([mode, label, Icon]) => {
-            const active = gizmoMode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => selectGizmoMode(mode)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                style={{
-                  backgroundColor: active ? 'var(--accent)' : 'transparent',
-                  color: active ? 'var(--accent-contrast)' : 'var(--text-primary)',
-                }}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
         </div>
       )}
 
       {/* Viewer Unwrap Floating CTA */}
       {isUnwrapViewer && (
         <div className="absolute top-4 right-4 z-10 flex items-center gap-2 pointer-events-auto">
-          <button
-            type="button"
-            disabled={isAnimatingWrap}
-            onClick={isWrapped ? handleUnwrapPreview : handleWrapPresent}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl shadow-lg cursor-pointer disabled:opacity-60"
-            style={{
-              backgroundColor: 'var(--accent)',
-              color: 'var(--accent-contrast)',
-            }}
-          >
-            {isWrapped ? <PackageOpen className="h-4 w-4" /> : <Gift className="h-4 w-4" />}
-            <span>{isWrapped ? 'Unwrap Present' : 'Re-wrap Present'}</span>
-          </button>
+          <span className="relative inline-flex">
+            {unwrapHint && isWrapped && (
+              <span
+                role="status"
+                className="absolute top-full mt-2 right-0 z-20 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium shadow-lg"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-strong)',
+                }}
+              >
+                Double-click the gift box (or button) to unwrap!
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={isAnimatingWrap}
+              onClick={isWrapped ? triggerUnwrapHint : handleWrapPresent}
+              onDoubleClick={isWrapped && !isAnimatingWrap ? handleUnwrapPreview : undefined}
+              title={isWrapped ? 'Double-click to unwrap this present' : 'Wrap the present again'}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl shadow-lg cursor-pointer disabled:opacity-60 select-none"
+              style={{
+                backgroundColor: 'var(--accent)',
+                color: 'var(--accent-contrast)',
+              }}
+            >
+              {isWrapped ? <PackageOpen className="h-4 w-4" /> : <Gift className="h-4 w-4" />}
+              <span>{isWrapped ? 'Double-click to Unwrap' : 'Re-wrap Present'}</span>
+            </button>
+          </span>
           <button
             type="button"
             onClick={() => navigate(`/studio?giftId=${editingGiftId}`)}
@@ -1386,79 +1859,93 @@ export function GiftStudioView() {
               >
             {/* Dock Tab Row */}
             <div
-              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b"
+              className="px-3 py-2 border-b space-y-1.5"
               style={{ borderColor: 'var(--border-hairline)' }}
             >
-              <div className="flex items-center gap-1 overflow-x-auto">
-                {(
-                  [
-                    { id: 'objects', label: 'Gifts', icon: Box },
-                    { id: 'base', label: 'Base Shape', icon: Layers },
-                    { id: 'edit', label: 'Size & Shape', icon: Move },
-                    { id: 'colors', label: 'Colors', icon: Palette },
-                    { id: 'wrap', label: 'Wrap & Save', icon: Gift },
-                  ] as const
-                ).map(({ id, label, icon: Icon }) => {
-                  const active = activeTab === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setActiveTab(id)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${id === 'wrap' ? 'btn-mauve' : ''} ${id === 'wrap' && active ? 'ring-2 ring-offset-1 ring-[var(--ctp-mauve)]' : ''}`}
-                      style={
-                        id === 'wrap'
-                          ? undefined
-                          : {
-                              backgroundColor: active ? 'var(--accent)' : 'transparent',
-                              color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
-                            }
-                      }
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  ref={dockTabsScrollRef}
+                  className="flex items-center gap-1 overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-w-full"
+                >
+                  {(
+                    [
+                      { id: 'objects', label: 'Gifts', icon: Box },
+                      { id: 'prepared', label: `Prepared (${PREPARED_GIFTS.length})`, icon: Sparkles },
+                      { id: 'base', label: 'Base Shape', icon: Layers },
+                      { id: 'edit', label: 'Size & Shape', icon: Move },
+                      { id: 'colors', label: 'Colors', icon: Palette },
+                      { id: 'wrap', label: 'Wrap & Save', icon: Gift },
+                    ] as const
+                  ).map(({ id, label, icon: Icon }) => {
+                    const active = activeTab === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setActiveTab(id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${id === 'wrap' ? 'btn-mauve' : ''} ${id === 'wrap' && active ? 'ring-2 ring-offset-1 ring-[var(--ctp-mauve)]' : ''}`}
+                        style={
+                          id === 'wrap'
+                            ? undefined
+                            : {
+                                backgroundColor: active ? 'var(--accent)' : 'transparent',
+                                color: active ? 'var(--accent-contrast)' : 'var(--text-secondary)',
+                              }
+                        }
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleUndo}
-                  disabled={historyPast.length === 0}
-                  className="p-1.5 rounded-lg opacity-75 hover:opacity-100 disabled:opacity-30 cursor-pointer"
-                  title="Undo"
-                  aria-label="Undo"
-                >
-                  <Undo2 className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleRedo}
-                  disabled={historyFuture.length === 0}
-                  className="p-1.5 rounded-lg opacity-75 hover:opacity-100 disabled:opacity-30 cursor-pointer"
-                  title="Redo"
-                  aria-label="Redo"
-                >
-                  <Redo2 className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => canvasRef.current?.resetCamera()}
-                  className="px-2.5 py-1 text-xs rounded-lg border opacity-85 hover:opacity-100 cursor-pointer whitespace-nowrap"
-                  style={{ borderColor: 'var(--border-hairline)' }}
-                >
-                  Reset View
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleUndo}
+                    disabled={historyPast.length === 0}
+                    className="p-1.5 rounded-lg opacity-75 hover:opacity-100 disabled:opacity-30 cursor-pointer"
+                    title="Undo"
+                    aria-label="Undo"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRedo}
+                    disabled={historyFuture.length === 0}
+                    className="p-1.5 rounded-lg opacity-75 hover:opacity-100 disabled:opacity-30 cursor-pointer"
+                    title="Redo"
+                    aria-label="Redo"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => canvasRef.current?.resetCamera()}
+                    className="px-2.5 py-1 text-xs rounded-lg border opacity-85 hover:opacity-100 cursor-pointer whitespace-nowrap"
+                    style={{ borderColor: 'var(--border-hairline)' }}
+                  >
+                    Reset View
+                  </button>
+                </div>
               </div>
+              <ScrollBarControl
+                targetRef={dockTabsScrollRef}
+                orientation="horizontal"
+                label="studio tabs"
+                compact
+                step={180}
+                onStep={() => playCozyChime('move')}
+                refreshKey={`${dockCollapsed}-${activeTab}`}
+              />
             </div>
 
             {/* Tab Content Area */}
             <div
               ref={tabContentScrollRef}
-              onScroll={updateTabContentScroll}
-              className="relative px-4 py-2.5 max-h-[248px] overflow-y-auto scroll-smooth"
+              className="relative px-4 py-2.5 max-h-[248px] overflow-y-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {/* OBJECTS / GIFTS LIBRARY (~20 gifts per festival + 33 everyday classics) */}
               {activeTab === 'objects' && (
@@ -1526,7 +2013,7 @@ export function GiftStudioView() {
                               <div className="fixed inset-0 z-[60]" onClick={() => setOtherFestivalsPos(null)} aria-hidden="true" />
                               <div
                                 role="menu"
-                                className="fixed z-[61] w-[220px] max-h-[60vh] overflow-y-auto rounded-xl border p-1.5 shadow-xl"
+                                className="fixed z-[61] w-[220px] max-h-[60vh] flex flex-col rounded-xl border shadow-xl overflow-hidden"
                                 style={{
                                   left: otherFestivalsPos.left,
                                   bottom: otherFestivalsPos.bottom,
@@ -1534,28 +2021,44 @@ export function GiftStudioView() {
                                   borderColor: 'var(--border-strong)',
                                 }}
                               >
-                                {others.map((chip) => (
-                                  <button
-                                    key={chip.id}
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      selectFestivalFilter(chip.id);
-                                      setOtherFestivalsPos(null);
-                                    }}
-                                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg text-left cursor-pointer hover:opacity-90"
-                                    style={{
-                                      backgroundColor: festivalFilter === chip.id ? 'var(--accent)' : 'transparent',
-                                      color: festivalFilter === chip.id ? 'var(--accent-contrast)' : 'var(--text-primary)',
-                                    }}
-                                  >
-                                    <span className="flex items-center gap-2">
-                                      <span aria-hidden="true">{chip.emoji}</span>
-                                      <span>{chip.label}</span>
-                                    </span>
-                                    <span className="opacity-70 text-[10px]">({countFor(chip.id)})</span>
-                                  </button>
-                                ))}
+                                <div
+                                  ref={otherFestivalsScrollRef}
+                                  className="flex-1 min-h-0 overflow-y-auto p-1.5 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                                >
+                                  {others.map((chip) => (
+                                    <button
+                                      key={chip.id}
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        selectFestivalFilter(chip.id);
+                                        setOtherFestivalsPos(null);
+                                      }}
+                                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg text-left cursor-pointer hover:opacity-90"
+                                      style={{
+                                        backgroundColor: festivalFilter === chip.id ? 'var(--accent)' : 'transparent',
+                                        color: festivalFilter === chip.id ? 'var(--accent-contrast)' : 'var(--text-primary)',
+                                      }}
+                                    >
+                                      <span className="flex items-center gap-2">
+                                        <span aria-hidden="true">{chip.emoji}</span>
+                                        <span>{chip.label}</span>
+                                      </span>
+                                      <span className="opacity-70 text-[10px]">({countFor(chip.id)})</span>
+                                    </button>
+                                  ))}
+                                </div>
+                                <ScrollBarControl
+                                  targetRef={otherFestivalsScrollRef}
+                                  orientation="vertical"
+                                  label="other festivals"
+                                  compact
+                                  step={120}
+                                  onStep={() => playCozyChime('move')}
+                                  refreshKey={otherFestivalsPos !== null}
+                                  className="py-1.5 border-t"
+                                  style={{ borderColor: 'var(--border-hairline)' }}
+                                />
                               </div>
                             </>
                           )}
@@ -1564,74 +2067,115 @@ export function GiftStudioView() {
                     })()}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 overflow-x-auto">
-                      {(
-                        [
-                          ['all', `All (${filteredCatalog.length})`],
-                          ['festive', 'Festive'],
-                          ['celebration', 'Celebration'],
-                          ['keepsake', 'Keepsakes'],
-                          ['cozy', 'Cozy'],
-                          ['nature', 'Nature'],
-                          ['furniture', 'Furniture'],
-                        ] as const
-                      ).map(([key, label]) => {
-                        const active = categoryFilter === key;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => setCategoryFilter(key)}
-                            className="px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                            style={{
-                              backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                              color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                            }}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div
+                        ref={categoryScrollRef}
+                        className="flex items-center gap-1 overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-w-full"
+                      >
+                        {(
+                          [
+                            ['all', `All (${filteredCatalog.length})`],
+                            ['festive', 'Festive'],
+                            ['celebration', 'Celebration'],
+                            ['keepsake', 'Keepsakes'],
+                            ['cozy', 'Cozy'],
+                            ['nature', 'Nature'],
+                            ['furniture', 'Furniture'],
+                          ] as const
+                        ).map(([key, label]) => {
+                          const active = categoryFilter === key;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setCategoryFilter(key)}
+                              className="px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              style={{
+                                backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                                color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                              }}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
 
-                    <div className="relative w-44 shrink-0">
-                      <Search
-                        className="h-3 w-3 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                        style={{ color: 'var(--text-muted)' }}
-                      />
-                      <input
-                        type="text"
-                        value={objectSearch}
-                        onChange={(e) => setObjectSearch(e.target.value)}
-                        placeholder="Find a gift..."
-                        className="w-full rounded-lg border pl-7 pr-2.5 py-1 text-xs outline-none"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
-                        }}
-                      />
+                      <div className="relative w-44 shrink-0">
+                        <Search
+                          className="h-3 w-3 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                          style={{ color: 'var(--text-muted)' }}
+                        />
+                        <input
+                          type="text"
+                          value={objectSearch}
+                          onChange={(e) => setObjectSearch(e.target.value)}
+                          placeholder="Find a gift..."
+                          className="w-full rounded-lg border pl-7 pr-2.5 py-1 text-xs outline-none"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-hairline)',
+                          }}
+                        />
+                      </div>
                     </div>
+                    <ScrollBarControl
+                      targetRef={categoryScrollRef}
+                      orientation="horizontal"
+                      label="categories"
+                      compact
+                      step={160}
+                      onStep={() => playCozyChime('move')}
+                      refreshKey={`${activeTab}-${dockCollapsed}-${categoryFilter}`}
+                    />
                   </div>
 
                   <div
                     ref={catalogScrollRef}
-                    onScroll={updateCatalogScroll}
                     className="flex items-stretch gap-2.5 overflow-x-auto pb-1 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                   >
                     {filteredCatalog.slice(0, 60).map((item) => (
-                      <button
+                      <div
                         key={item.id}
-                        type="button"
-                        onClick={() => handleAddObject(item)}
-                        className="group shrink-0 w-[126px] text-left rounded-xl border p-2 transition-colors hover:border-[var(--accent)] cursor-pointer flex flex-col justify-between"
+                        role="button"
+                        tabIndex={0}
+                        onDragStart={(e) => e.preventDefault()}
+                        onPointerDown={(e) => {
+                          if (e.pointerType !== 'touch' && e.button !== 0) return;
+                          catalogDragRef.current = {
+                            item,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            started3D: false,
+                          };
+                        }}
+                        onClick={() => {
+                          if (suppressCatalogClickRef.current) return;
+                          handleAddObject(item);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleAddObject(item);
+                          }
+                        }}
+                        title={`Drag ${item.name} onto the base shape or click to add`}
+                        className={`group shrink-0 w-[126px] text-left rounded-xl border p-2 transition-all hover:border-[var(--accent)] cursor-grab active:cursor-grabbing flex flex-col justify-between touch-pan-x select-none ${
+                          draggingCatalogItem?.id === item.id
+                            ? '-translate-y-1.5 scale-[0.94] border-dashed opacity-50'
+                            : ''
+                        }`}
                         style={{
                           backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
+                          borderColor:
+                            draggingCatalogItem?.id === item.id
+                              ? 'var(--accent)'
+                              : 'var(--border-hairline)',
                         }}
                       >
                         <div
-                          className="w-full rounded-lg px-1.5 py-1.5 flex items-center justify-center mb-1.5"
+                          className="w-full rounded-lg px-1.5 py-1.5 flex items-center justify-center mb-1.5 pointer-events-none"
                           style={{ backgroundColor: 'var(--bg-elevated)' }}
                         >
                           <ModelPreviewThumb
@@ -1655,11 +2199,11 @@ export function GiftStudioView() {
                               className="text-[10px] font-medium shrink-0 opacity-75 group-hover:opacity-100"
                               style={{ color: 'var(--accent)' }}
                             >
-                              + Add
+                              Drag / +
                             </span>
                           </div>
                         </div>
-                      </button>
+                      </div>
                     ))}
                     {filteredCatalog.length > 60 && (
                       <div
@@ -1681,92 +2225,135 @@ export function GiftStudioView() {
                   </div>
 
                   {/* Centered interactive scroll bar for easy browsing */}
-                  {catalogScrollState.canScroll && (
-                    <div className="flex items-center justify-center gap-2 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          catalogScrollRef.current?.scrollBy({ left: -280, behavior: 'smooth' });
-                          playCozyChime('move');
-                        }}
-                        className="p-1 rounded-full border cursor-pointer opacity-75 hover:opacity-100 transition-opacity"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
-                          color: 'var(--text-secondary)',
-                        }}
-                        aria-label="Scroll gifts left"
-                      >
-                        <ChevronLeft className="h-3.5 w-3.5" />
-                      </button>
-                      <div
-                        role="slider"
-                        tabIndex={0}
-                        aria-label="Scroll gifts horizontally"
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={Math.round(catalogScrollState.ratio * 100)}
-                        className="relative h-2.5 w-48 sm:w-64 rounded-full border cursor-pointer overflow-hidden"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
-                        }}
-                        onClick={(e) => {
-                          const el = catalogScrollRef.current;
-                          if (!el) return;
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                          el.scrollTo({ left: pct * (el.scrollWidth - el.clientWidth), behavior: 'smooth' });
-                        }}
-                        onPointerDown={(e) => {
-                          const el = catalogScrollRef.current;
-                          if (!el) return;
-                          const track = e.currentTarget;
-                          const rect = track.getBoundingClientRect();
-                          track.setPointerCapture(e.pointerId);
-                          const moveTo = (clientX: number) => {
-                            const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-                            el.scrollLeft = pct * (el.scrollWidth - el.clientWidth);
-                          };
-                          moveTo(e.clientX);
-                          const onMove = (ev: PointerEvent) => moveTo(ev.clientX);
-                          const onUp = () => {
-                            track.removeEventListener('pointermove', onMove);
-                            track.removeEventListener('pointerup', onUp);
-                            track.removeEventListener('pointercancel', onUp);
-                          };
-                          track.addEventListener('pointermove', onMove);
-                          track.addEventListener('pointerup', onUp);
-                          track.addEventListener('pointercancel', onUp);
-                        }}
-                      >
-                        <div
-                          className="absolute top-0 bottom-0 rounded-full transition-[left] duration-75"
-                          style={{
-                            width: `${catalogScrollState.thumbPct}%`,
-                            left: `${catalogScrollState.ratio * (100 - catalogScrollState.thumbPct)}%`,
-                            backgroundColor: 'var(--accent)',
-                          }}
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          catalogScrollRef.current?.scrollBy({ left: 280, behavior: 'smooth' });
-                          playCozyChime('move');
-                        }}
-                        className="p-1 rounded-full border cursor-pointer opacity-75 hover:opacity-100 transition-opacity"
-                        style={{
-                          backgroundColor: 'var(--bg-surface)',
-                          borderColor: 'var(--border-hairline)',
-                          color: 'var(--text-secondary)',
-                        }}
-                        aria-label="Scroll gifts right"
-                      >
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </button>
+                  <ScrollBarControl
+                    targetRef={catalogScrollRef}
+                    orientation="horizontal"
+                    label="gifts"
+                    step={280}
+                    onStep={() => playCozyChime('move')}
+                    refreshKey={`${activeTab}-${dockCollapsed}-${festivalFilter}-${categoryFilter}-${filteredCatalog.length}`}
+                  />
+                </div>
+              )}
+
+              {/* PREPARED GIFTS — READY-MADE 3D TEMPLATES */}
+              {activeTab === 'prepared' && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                        <span>Prepared Gifts</span>
+                      </p>
+                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Ready-made 3D arrangements — load one onto your base shape to customize, or send it directly.
+                      </p>
                     </div>
-                  )}
+                  </div>
+                  <div
+                    ref={preparedScrollRef}
+                    className="flex items-stretch gap-3 overflow-x-auto pb-1 scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                  >
+                    {PREPARED_GIFTS.map((tpl) => {
+                      const busy = preparingId === tpl.id;
+                      return (
+                        <div
+                          key={tpl.id}
+                          className="shrink-0 w-[236px] rounded-xl border overflow-hidden flex flex-col justify-between transition-colors hover:border-[var(--accent)]"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border-hairline)',
+                          }}
+                        >
+                          <div>
+                            <div
+                              className="relative px-3 py-2 flex items-center justify-center border-b"
+                              style={{
+                                backgroundColor: 'var(--bg-elevated)',
+                                borderColor: 'var(--border-hairline)',
+                              }}
+                            >
+                              <span
+                                className="absolute top-2 left-2 text-[10px] font-semibold px-1.5 py-0.5 rounded border"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface)',
+                                  borderColor: 'var(--border-hairline)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                {tpl.occasionLabel}
+                              </span>
+                              <span
+                                className="absolute top-2 right-2 text-[10px] font-mono-tabular px-1.5 py-0.5 rounded"
+                                style={{
+                                  backgroundColor: 'var(--bg-surface)',
+                                  color: 'var(--text-muted)',
+                                }}
+                              >
+                                {tpl.sceneJson.length} items
+                              </span>
+                              <GiftBoxIllustration
+                                wrappingColor={tpl.wrappingColor}
+                                ribbonColor={tpl.ribbonColor}
+                                className="w-full h-20"
+                              />
+                            </div>
+                            <div className="p-2.5">
+                              <h3 className="font-display text-sm font-semibold truncate">
+                                {tpl.title}
+                              </h3>
+                              <p
+                                className="mt-0.5 text-[11px] line-clamp-2 leading-snug"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {tpl.tagline}
+                              </p>
+                            </div>
+                          </div>
+                          <div
+                            className="px-2.5 py-2 border-t flex items-center gap-1.5"
+                            style={{ borderColor: 'var(--border-hairline)' }}
+                          >
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleLoadPreparedTemplate(tpl)}
+                              className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer whitespace-nowrap disabled:opacity-60 hover:opacity-90"
+                              style={{
+                                borderColor: 'var(--border-strong)',
+                                backgroundColor: 'var(--bg-elevated)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              <Box className="h-3 w-3" />
+                              <span>Use in Studio</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleSendPreparedTemplate(tpl)}
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg cursor-pointer whitespace-nowrap disabled:opacity-60 hover:opacity-90"
+                              style={{
+                                backgroundColor: 'var(--accent)',
+                                color: 'var(--accent-contrast)',
+                              }}
+                            >
+                              <Send className="h-3 w-3" />
+                              <span>{busy ? '...' : 'Send'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <ScrollBarControl
+                    targetRef={preparedScrollRef}
+                    orientation="horizontal"
+                    label="prepared gifts"
+                    step={280}
+                    onStep={() => playCozyChime('move')}
+                    refreshKey={`${activeTab}-${dockCollapsed}-${PREPARED_GIFTS.length}`}
+                  />
                 </div>
               )}
 
@@ -2417,19 +3004,36 @@ export function GiftStudioView() {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isAnimatingWrap}
-                        onClick={isWrapped ? handleUnwrapPreview : handleWrapPresent}
-                        className="btn-mauve inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-transparent cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                      >
-                        {isWrapped ? (
-                          <PackageOpen className="h-3.5 w-3.5" />
-                        ) : (
-                          <Gift className="h-3.5 w-3.5" />
+                      <span className="relative inline-flex">
+                        {unwrapHint && isWrapped && (
+                          <span
+                            role="status"
+                            className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-20 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium shadow-lg"
+                            style={{
+                              backgroundColor: 'var(--bg-elevated)',
+                              color: 'var(--text-primary)',
+                              border: '1px solid var(--border-strong)',
+                            }}
+                          >
+                            Double-click the gift box (or button) to unwrap!
+                          </span>
                         )}
-                        <span>{isWrapped ? 'Unwrap Preview' : 'Wrap Present'}</span>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={isAnimatingWrap}
+                          onClick={isWrapped ? triggerUnwrapHint : handleWrapPresent}
+                          onDoubleClick={isWrapped && !isAnimatingWrap ? handleUnwrapPreview : undefined}
+                          title={isWrapped ? 'Double-click to unwrap' : 'Wrap your diorama'}
+                          className="btn-mauve inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-transparent cursor-pointer disabled:opacity-50 whitespace-nowrap select-none"
+                        >
+                          {isWrapped ? (
+                            <PackageOpen className="h-3.5 w-3.5" />
+                          ) : (
+                            <Gift className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isWrapped ? 'Double-click to Unwrap' : 'Wrap Present'}</span>
+                        </button>
+                      </span>
 
                       {([
                         { key: 'save' as const, label: saving ? 'Saving...' : editingGiftId ? 'Update Gift' : 'Save Gift', Icon: Save },
@@ -2487,36 +3091,17 @@ export function GiftStudioView() {
                 </div>
               )}
             </div>
-            {/* Centered vertical scroll pill indicator when tab content has more rows below */}
-            {activeTab !== 'objects' && tabCanScrollDown && (
-              <div className="flex justify-center py-1 border-t" style={{ borderColor: 'var(--border-hairline)' }}>
-                <button
-                  type="button"
-                  onClick={() => tabContentScrollRef.current?.scrollBy({ top: 140, behavior: 'smooth' })}
-                  className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[10px] font-medium cursor-pointer transition-opacity opacity-80 hover:opacity-100"
-                  style={{
-                    backgroundColor: 'var(--bg-surface)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <span
-                    className="inline-block h-1.5 w-8 rounded-full overflow-hidden relative"
-                    style={{ backgroundColor: 'var(--border-strong)' }}
-                    aria-hidden="true"
-                  >
-                    <span
-                      className="absolute top-0 bottom-0 left-0 rounded-full"
-                      style={{
-                        width: `${Math.max(28, tabScrollPct * 100)}%`,
-                        backgroundColor: 'var(--accent)',
-                      }}
-                    />
-                  </span>
-                  <span>Scroll for more</span>
-                  <ChevronDown className="h-3 w-3" />
-                </button>
-              </div>
-            )}
+            {/* Centered interactive vertical scroll bar whenever tab content overflows */}
+            <ScrollBarControl
+              targetRef={tabContentScrollRef}
+              orientation="vertical"
+              label="controls"
+              step={140}
+              onStep={() => playCozyChime('move')}
+              refreshKey={`${activeTab}-${dockCollapsed}-${selectedId ?? ''}-${occasionId}-${festivalFilter}-${categoryFilter}-${filteredCatalog.length}`}
+              className="py-1.5 border-t"
+              style={{ borderColor: 'var(--border-hairline)' }}
+            />
             </div>
             </div>
         </div>

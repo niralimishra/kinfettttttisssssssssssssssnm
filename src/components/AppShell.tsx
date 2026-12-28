@@ -12,6 +12,7 @@ import {
 } from './AvatarCircle';
 import { FestivalThemeSelector } from '../features/festivals/FestivalThemeSelector';
 import { KinfettiLogo } from './KinfettiLogo';
+import { GiftActivityPopover } from './GiftActivityPopover';
 
 interface AppShellProps {
   children: ReactNode;
@@ -105,6 +106,7 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
   const { profile, setProfile, signOutUser } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pointsOpen, setPointsOpen] = useState(false);
 
   const handleQuickAvatar = async (encoded: string) => {
     if (profile) {
@@ -176,21 +178,41 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
 
           <button
             type="button"
-            onClick={() => navigate('/dashboard')}
+            onClick={() => {
+              setMenuOpen(false);
+              setPointsOpen((prev) => !prev);
+            }}
             className="h-9 px-3 rounded-lg flex items-center gap-1.5 transition-all hover:opacity-90 border cursor-pointer whitespace-nowrap shrink-0"
             style={{
-              borderColor: 'rgba(24, 25, 38, 0.16)',
+              borderColor: pointsOpen ? 'var(--accent)' : 'rgba(24, 25, 38, 0.16)',
               color: 'var(--festival-points-text, #181926)',
               backgroundColor: 'var(--festival-points-bg, #8aadf4)',
+              boxShadow: pointsOpen ? '0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent)' : 'none',
             }}
-            aria-label={`${profile?.warmthPoints ?? 0} warmth points`}
-            title="Warmth points"
+            aria-label={`${profile?.warmthPoints ?? 0} warmth points — view gift days graph`}
+            aria-expanded={pointsOpen}
+            title="View your gift days & streak"
           >
             <CrystalIcon />
             <span className="font-mono-tabular text-sm font-bold leading-none">
               {profile?.warmthPoints ?? 0}
             </span>
           </button>
+
+          {pointsOpen && (
+            <GiftActivityPopover
+              warmthPoints={profile?.warmthPoints ?? 0}
+              onClose={() => setPointsOpen(false)}
+              onCreateGift={() => {
+                setPointsOpen(false);
+                navigate('/studio');
+              }}
+              onViewGifts={() => {
+                setPointsOpen(false);
+                navigate('/gifts');
+              }}
+            />
+          )}
 
           <button
             type="button"
@@ -206,7 +228,10 @@ export function AppShell({ children, fullBleed = false }: AppShellProps) {
 
           <button
             type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setPointsOpen(false);
+              setMenuOpen((prev) => !prev);
+            }}
             className="rounded-full cursor-pointer transition-transform hover:scale-105"
             style={{
               boxShadow: '0 0 0 2.5px var(--festival-avatar-ring, #f5bde6)',

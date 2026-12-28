@@ -7,6 +7,7 @@ import type {
   BaseShape,
   DioramaObjectData,
   GiftBoundsData,
+  ModelType,
   ThemeMode,
 } from '../../shared/models';
 import type { OccasionStudioPalette } from '../../shared/palette';
@@ -35,6 +36,13 @@ export interface DioramaBaseConfig {
   snowDepth?: number;
 }
 
+export interface DropPreviewItem {
+  type: ModelType;
+  color: string;
+  secondaryColor?: string;
+  defaultScale?: number;
+}
+
 export interface DioramaCanvasHandle {
   resetCamera: () => void;
   computeBounds: (padding: number) => GiftBoundsData;
@@ -46,6 +54,13 @@ export interface DioramaCanvasHandle {
     onComplete?: () => void;
   }) => void;
   clearWrapBox: () => void;
+  previewDropAt: (
+    clientX: number,
+    clientY: number,
+    item?: DropPreviewItem,
+  ) => [number, number, number] | null;
+  clearDropPreview: (committed?: boolean) => void;
+  getObjectScreenPosition: (id: string) => { x: number; y: number } | null;
 }
 
 interface DioramaCanvasProps {
@@ -70,10 +85,21 @@ interface DioramaCanvasProps {
     patch: Partial<Pick<DioramaObjectData, 'position' | 'rotation' | 'scale'>>,
   ) => void;
   onTransformCommit?: () => void;
+  onObjectDoubleClick?: (id: string, screenPos: { x: number; y: number }) => void;
+  onObjectScreenAnchor?: (id: string, screenPos: { x: number; y: number; visible: boolean }) => void;
+  onWrapBoxDoubleClick?: () => void;
   onContextStatusChange?: (lost: boolean) => void;
 }
 
 const _vec3 = new THREE.Vector3();
+const _projBox = new THREE.Box3();
+const _projCenter = new THREE.Vector3();
+const _dropRaycaster = new THREE.Raycaster();
+const _dropNdc = new THREE.Vector2();
+const _dropPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _dropHit = new THREE.Vector3();
+const _dropNormal = new THREE.Vector3();
+const _dropNormalMat = new THREE.Matrix3();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -106,6 +132,9 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
       onSelect,
       onObjectTransform,
       onTransformCommit,
+      onObjectDoubleClick,
+      onObjectScreenAnchor,
+      onWrapBoxDoubleClick,
       onContextStatusChange,
     },
     ref,
@@ -144,6 +173,30 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
     const modelsGroupRef = useRef<THREE.Group | null>(null);
     const modelMapRef = useRef<Map<string, THREE.Group>>(new Map());
     const selectionRingRef = useRef<THREE.Mesh | null>(null);
+    const dropRingRef = useRef<THREE.Group | null>(null);
+    const dropPreviewRef = useRef<{
+      key: string;
+      group: THREE.Group;
+      targetScale: number;
+      baseY: number;
+      popT: number;
+      ringRadius: number;
+      lastX: number;
+      lastZ: number;
+    } | null>(null);
+    const lastDropTargetRef = useRef<{ x: number; z: number; time: number } | null>(null);
+    const spawnAnimsRef = useRef<
+      Map<
+        string,
+        {
+          t: number;
+          mode: 'pop' | 'settle';
+          targetScale: [number, number, number];
+          targetY: number;
+        }
+      >
+    >(new Map());
+    const hasHydratedObjectsRef = useRef(false);
     const wrapRigRef = useRef<GiftBoxRig | null>(null);
     const wrapAnimRef = useRef<{
       active: boolean;
@@ -169,6 +222,9 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
     const onSelectRef = useRef(onSelect);
     const onObjectTransformRef = useRef(onObjectTransform);
     const onTransformCommitRef = useRef(onTransformCommit);
+    const onObjectDoubleClickRef = useRef(onObjectDoubleClick);
+    const onObjectScreenAnchorRef = useRef(onObjectScreenAnchor);
+    const onWrapBoxDoubleClickRef = useRef(onWrapBoxDoubleClick);
     const onContextStatusRef = useRef(onContextStatusChange);
     const readOnlyRef = useRef(readOnly);
     const baseConfigRef = useRef(baseConfig);
@@ -178,6 +234,9 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
     onSelectRef.current = onSelect;
     onObjectTransformRef.current = onObjectTransform;
     onTransformCommitRef.current = onTransformCommit;
+    onObjectDoubleClickRef.current = onObjectDoubleClick;
+    onObjectScreenAnchorRef.current = onObjectScreenAnchor;
+    onWrapBoxDoubleClickRef.current = onWrapBoxDoubleClick;
     onContextStatusRef.current = onContextStatusChange;
     readOnlyRef.current = readOnly;
     baseConfigRef.current = baseConfig;
@@ -194,6 +253,29 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
     const clampY = (x: number, y: number, z: number) => {
       const minY = getGroundedY(x, z);
       return Math.max(minY, Math.min(3.8, y));
+    };
+
+    const raycastBaseSurface = (
+      raycaster: THREE.Raycaster,
+      out: THREE.Vector3,
+      fallbackPlaneY = 0,
+    ): boolean => {
+      const plinth = plinthRef.current;
+      if (plinth) {
+        const hits = raycaster.intersectObjects(plinth.group.children, true);
+        for (const h of hits) {
+          if (h.face) {
+            _dropNormalMat.getNormalMatrix(h.object.matrixWorld);
+            _dropNormal.copy(h.face.normal).applyMatrix3(_dropNormalMat).normalize();
+            if (_dropNormal.y > 0.25) {
+              out.copy(h.point);
+              return true;
+            }
+          }
+        }
+      }
+      _dropPlane.set(new THREE.Vector3(0, 1, 0), -fallbackPlaneY);
+      return Boolean(raycaster.ray.intersectPlane(_dropPlane, out));
     };
 
     const rebuildWrapRig = (
@@ -277,6 +359,148 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
         }
         wrapAnimRef.current = { active: false, current: 0, target: 0 };
         requestRenderRef.current();
+      },
+      previewDropAt: (clientX: number, clientY: number, item?: DropPreviewItem) => {
+        const renderer = rendererRef.current;
+        const camera = cameraRef.current;
+        const scene = sceneRef.current;
+        const dropRing = dropRingRef.current;
+        if (!renderer || !camera || !scene) return null;
+
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        // Track 1:1 across the entire viewport; only clamp gently while emerging from the tray below
+        const rawX = ((clientX - rect.left) / rect.width) * 2 - 1;
+        const rawY = -((clientY - rect.top) / rect.height) * 2 + 1;
+        _dropNdc.x = Math.max(-0.94, Math.min(0.94, rawX));
+        _dropNdc.y = Math.max(-0.88, Math.min(0.92, rawY));
+        _dropRaycaster.setFromCamera(_dropNdc, camera);
+
+        const hit = raycastBaseSurface(_dropRaycaster, _dropHit, 0);
+        if (!hit) {
+          if (dropRing) dropRing.visible = false;
+          if (dropPreviewRef.current) dropPreviewRef.current.group.visible = false;
+          requestRenderRef.current();
+          return null;
+        }
+
+        const [cx, cz] = clampFnRef.current(_dropHit.x, _dropHit.z, 0.55);
+        const groundY = heightFnRef.current(cx, cz);
+        const grounded = getGroundedY(cx, cz);
+        if (dropRing) {
+          dropRing.visible = true;
+          dropRing.position.set(cx, groundY + 0.04, cz);
+        }
+
+        if (item) {
+          const s = item.defaultScale ?? 1;
+          const key = `${item.type}|${item.color}|${item.secondaryColor ?? ''}|${s}`;
+          if (!dropPreviewRef.current || dropPreviewRef.current.key !== key) {
+            if (dropPreviewRef.current) {
+              const old = dropPreviewRef.current.group;
+              scene.remove(old);
+              old.traverse((c) => {
+                if (c instanceof THREE.Mesh) {
+                  c.geometry.dispose();
+                  if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
+                  else c.material.dispose();
+                }
+              });
+              dropPreviewRef.current = null;
+            }
+            const ghost = createDioramaModel(
+              item.type,
+              item.color,
+              item.secondaryColor ?? '#f5a97f',
+              'classic',
+            );
+            ghost.scale.setScalar(s);
+            ghost.updateMatrixWorld(true);
+            _projBox.setFromObject(ghost);
+            const sz = _projBox.getSize(_vec3);
+            const ringRadius = Math.max(0.55, Math.hypot(sz.x, sz.z) * 0.55);
+            ghost.scale.setScalar(Math.max(0.2, s * 0.42));
+            ghost.traverse((c) => {
+              if (c instanceof THREE.Mesh) {
+                c.castShadow = true;
+                c.receiveShadow = true;
+              }
+            });
+            scene.add(ghost);
+            dropPreviewRef.current = {
+              key,
+              group: ghost,
+              targetScale: s,
+              baseY: grounded,
+              popT: 0,
+              ringRadius,
+              lastX: cx,
+              lastZ: cz,
+            };
+          }
+          const preview = dropPreviewRef.current;
+          preview.baseY = grounded;
+          preview.lastX = cx;
+          preview.lastZ = cz;
+          preview.group.visible = true;
+          if (dropRing) {
+            dropRing.scale.setScalar(preview.ringRadius / 0.72);
+          }
+          const liftExtra = (1 - Math.min(1, preview.popT)) * 0.35 + 0.16;
+          preview.group.position.set(cx, grounded + liftExtra, cz);
+        }
+
+        requestRenderRef.current();
+        return [
+          Number(cx.toFixed(2)),
+          Number(grounded.toFixed(2)),
+          Number(cz.toFixed(2)),
+        ];
+      },
+      clearDropPreview: (committed = false) => {
+        let dirty = false;
+        if (dropRingRef.current) {
+          dropRingRef.current.visible = false;
+          dirty = true;
+        }
+        const scene = sceneRef.current;
+        if (dropPreviewRef.current) {
+          if (committed) {
+            lastDropTargetRef.current = {
+              x: dropPreviewRef.current.lastX,
+              z: dropPreviewRef.current.lastZ,
+              time: performance.now(),
+            };
+          }
+          const old = dropPreviewRef.current.group;
+          scene?.remove(old);
+          old.traverse((c) => {
+            if (c instanceof THREE.Mesh) {
+              c.geometry.dispose();
+              if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
+              else c.material.dispose();
+            }
+          });
+          dropPreviewRef.current = null;
+          dirty = true;
+        }
+        if (dirty) requestRenderRef.current();
+      },
+      getObjectScreenPosition: (id: string) => {
+        const renderer = rendererRef.current;
+        const camera = cameraRef.current;
+        const obj = modelMapRef.current.get(id);
+        if (!renderer || !camera || !obj) return null;
+        obj.updateMatrixWorld(true);
+        _projBox.setFromObject(obj);
+        _projBox.getCenter(_projCenter);
+        _vec3.set(_projCenter.x, _projBox.max.y + 0.35, _projCenter.z);
+        _vec3.project(camera);
+        const rect = renderer.domElement.getBoundingClientRect();
+        return {
+          x: (_vec3.x * 0.5 + 0.5) * rect.width,
+          y: (-_vec3.y * 0.5 + 0.5) * rect.height,
+        };
       },
     }));
 
@@ -486,6 +710,39 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
       scene.add(selRing);
       selectionRingRef.current = selRing;
 
+      // Drop placement target indicator when dragging a gift from the tray onto the base
+      const dropRingGroup = new THREE.Group();
+      const dropOuterGeo = new THREE.RingGeometry(0.56, 0.72, 40);
+      const dropOuterMat = new THREE.MeshBasicMaterial({
+        color: '#2c6478',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const dropOuter = new THREE.Mesh(dropOuterGeo, dropOuterMat);
+      dropOuter.rotation.x = -Math.PI / 2;
+      const dropInnerGeo = new THREE.CircleGeometry(0.56, 40);
+      const dropInnerMat = new THREE.MeshBasicMaterial({
+        color: '#81c8be',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const dropInner = new THREE.Mesh(dropInnerGeo, dropInnerMat);
+      dropInner.rotation.x = -Math.PI / 2;
+      dropRingGroup.add(dropInner, dropOuter);
+      dropRingGroup.visible = false;
+      scene.add(dropRingGroup);
+      dropRingRef.current = dropRingGroup;
+
       // Placed diorama models container
       const modelsGroup = new THREE.Group();
       scene.add(modelsGroup);
@@ -638,8 +895,96 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
             selRing.position.y = heightFnRef.current(attached.position.x, attached.position.z) + 0.035;
           }
 
+          // Smooth spring pop-out animation for dragged 3D preview model
+          const preview = dropPreviewRef.current;
+          if (preview && preview.group.visible && preview.popT < 1) {
+            preview.popT = Math.min(1, preview.popT + dt * 5.0);
+            const t = preview.popT;
+            const c1 = 1.65;
+            const c3 = c1 + 1;
+            const eased = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+            const sc = Math.max(0.24, preview.targetScale * eased);
+            preview.group.scale.setScalar(sc);
+            preview.group.position.y = preview.baseY + (1 - t) * 0.35 + 0.16;
+            keepAnimating = true;
+          }
+
+          // Smooth placement animation for newly added 3D gifts (settle on drag-drop, pop on click)
+          const spawnAnims = spawnAnimsRef.current;
+          if (spawnAnims.size > 0) {
+            for (const [id, animState] of spawnAnims.entries()) {
+              const meshGroup = modelMapRef.current.get(id);
+              if (!meshGroup) {
+                spawnAnims.delete(id);
+                continue;
+              }
+              if (animState.mode === 'settle') {
+                animState.t = Math.min(1, animState.t + dt * 6.5);
+                const t = animState.t;
+                const eased = 1 - Math.pow(1 - t, 3);
+                meshGroup.scale.set(
+                  animState.targetScale[0],
+                  animState.targetScale[1],
+                  animState.targetScale[2],
+                );
+                meshGroup.position.y = animState.targetY + (1 - eased) * 0.16;
+                if (t >= 1) {
+                  meshGroup.position.y = animState.targetY;
+                  spawnAnims.delete(id);
+                } else {
+                  keepAnimating = true;
+                }
+              } else {
+                animState.t = Math.min(1, animState.t + dt * 3.1);
+                const t = animState.t;
+                const c1 = 1.9;
+                const c3 = c1 + 1;
+                const eased = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+                const sFactor = Math.max(0.12, eased);
+                meshGroup.scale.set(
+                  animState.targetScale[0] * sFactor,
+                  animState.targetScale[1] * sFactor,
+                  animState.targetScale[2] * sFactor,
+                );
+                const hopY = Math.sin(t * Math.PI) * 0.55;
+                meshGroup.position.y = animState.targetY + hopY;
+                if (t >= 1) {
+                  meshGroup.scale.set(
+                    animState.targetScale[0],
+                    animState.targetScale[1],
+                    animState.targetScale[2],
+                  );
+                  meshGroup.position.y = animState.targetY;
+                  spawnAnims.delete(id);
+                } else {
+                  keepAnimating = true;
+                }
+              }
+            }
+          }
+
           controls.update();
           renderer.render(scene, camera);
+
+          const anchorCb = onObjectScreenAnchorRef.current;
+          const activeId = selectedIdRef.current;
+          if (anchorCb && activeId && !wrappedRef.current) {
+            const activeObj = modelMapRef.current.get(activeId);
+            if (activeObj) {
+              activeObj.updateMatrixWorld(true);
+              _projBox.setFromObject(activeObj);
+              _projBox.getCenter(_projCenter);
+              _vec3.set(_projCenter.x, _projBox.max.y + 0.22, _projCenter.z);
+              _vec3.project(camera);
+              const rect = renderer.domElement.getBoundingClientRect();
+              const visible = _vec3.z >= -1 && _vec3.z <= 1;
+              anchorCb(activeId, {
+                x: (_vec3.x * 0.5 + 0.5) * rect.width,
+                y: (-_vec3.y * 0.5 + 0.5) * rect.height,
+                visible,
+              });
+            }
+          }
 
           const done = () => {
             renderBusy = false;
@@ -721,66 +1066,174 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
       let directDragObj: THREE.Group | null = null;
       let directDragStartY = 0;
       let directDragStartClientY = 0;
+      let directDragWasGrounded = true;
       let directDragMoved = false;
       let downPos = { x: 0, y: 0 };
       let lastTapTime = 0;
       let lastTapPos = { x: 0, y: 0 };
       let isDoubleClickOrbit = false;
+      let lastGiftTap: { id: string; time: number; x: number; y: number } = {
+        id: '',
+        time: 0,
+        x: 0,
+        y: 0,
+      };
+      let lastWrapTap = { time: 0, x: 0, y: 0 };
+      let pendingGiftDoubleClick: { obj: THREE.Group; id: string } | null = null;
+      let pendingWrapDoubleClick = false;
+      let lastDoubleClickFireTime = 0;
+
+      const updatePointerNdcFromClient = (clientX: number, clientY: number) => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        return rect;
+      };
 
       const updatePointerNdc = (ev: PointerEvent) => {
+        updatePointerNdcFromClient(ev.clientX, ev.clientY);
+      };
+
+      const hitTestGift = (
+        clientX: number,
+        clientY: number,
+      ): { obj: THREE.Group; id: string } | null => {
+        updatePointerNdcFromClient(clientX, clientY);
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(modelsGroup.children, true);
+        if (hits.length === 0) return null;
+        let curr: THREE.Object3D | null = hits[0].object;
+        while (curr && curr.parent !== modelsGroup) curr = curr.parent;
+        if (!(curr instanceof THREE.Group)) return null;
+        const id = curr.userData.instanceId as string | undefined;
+        if (!id) return null;
+        return { obj: curr, id };
+      };
+
+      const fireWrapDoubleClick = () => {
+        const now = performance.now();
+        if (now - lastDoubleClickFireTime < 450) return;
+        lastDoubleClickFireTime = now;
+        onWrapBoxDoubleClickRef.current?.();
+      };
+
+      const fireObjectDoubleClick = (obj: THREE.Group, id: string) => {
+        if (!onObjectDoubleClickRef.current) return;
+        const now = performance.now();
+        if (now - lastDoubleClickFireTime < 450) return;
+        lastDoubleClickFireTime = now;
         const rect = renderer.domElement.getBoundingClientRect();
-        pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-        pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+        obj.updateMatrixWorld(true);
+        _projBox.setFromObject(obj);
+        _projBox.getCenter(_projCenter);
+        _vec3.set(_projCenter.x, _projBox.max.y + 0.22, _projCenter.z);
+        _vec3.project(camera);
+        const screenPos = {
+          x: (_vec3.x * 0.5 + 0.5) * rect.width,
+          y: (-_vec3.y * 0.5 + 0.5) * rect.height,
+        };
+        onSelectRef.current(id);
+        onObjectDoubleClickRef.current(id, screenPos);
       };
 
       // Capture phase runs BEFORE OrbitControls' pointerdown listener so:
-      // - Dragging directly on a gift in Move mode => freely glide it in ANY 360° direction (Shift+drag lifts up/down)
+      // - Double-clicking/tapping a gift reliably opens Move/Resize/Rotate/Delete above it
+      // - Dragging directly on a gift in Move mode glides it freely in ANY 360° direction (Shift+drag lifts)
       // - Single click & drag empty space => PAN board across ground plane
-      // - Double click & drag => ORBIT / tilt camera around board
+      // - Double click & drag empty space => ORBIT / tilt camera around board
       const handlePointerDownCapture = (ev: PointerEvent) => {
-        if (ev.button !== 0 || ev.pointerType === 'touch') return;
+        if (ev.pointerType !== 'touch' && ev.button !== 0) return;
         downPos = { x: ev.clientX, y: ev.clientY };
+        pendingGiftDoubleClick = null;
+        pendingWrapDoubleClick = false;
+        const now = performance.now();
 
-        // Check if clicking directly on a gift while NOT interacting with the gizmo handles
-        const tcActive = Boolean((transformControls as unknown as { axis?: string | null }).axis);
-        if (
-          !readOnlyRef.current &&
-          !wrappedRef.current &&
-          gizmoModeRef.current === 'translate' &&
-          !tcActive &&
-          !isDraggingGizmoRef.current
-        ) {
+        // When wrapped, double-clicking/tapping the gift box itself reliably unwraps it
+        if (wrappedRef.current && wrapRigRef.current) {
           updatePointerNdc(ev);
           raycaster.setFromCamera(pointer, camera);
-          const hits = raycaster.intersectObjects(modelsGroup.children, true);
-          if (hits.length > 0) {
-            let curr: THREE.Object3D | null = hits[0].object;
-            while (curr && curr.parent !== modelsGroup) curr = curr.parent;
-            if (curr instanceof THREE.Group) {
-              const id = curr.userData.instanceId as string | undefined;
-              if (id && id === selectedIdRef.current) {
-                // Start smooth free-direction dragging right on the object
-                isDraggingDirectRef.current = true;
-                directDragObj = curr;
-                directDragMoved = false;
-                directDragStartY = curr.position.y;
-                directDragStartClientY = ev.clientY;
-                dragPlane.set(new THREE.Vector3(0, 1, 0), -curr.position.y);
-                if (raycaster.ray.intersectPlane(dragPlane, planeHit)) {
-                  dragOffset.set(curr.position.x - planeHit.x, 0, curr.position.z - planeHit.z);
-                } else {
-                  dragOffset.set(0, 0, 0);
-                }
-                controls.enabled = false;
-                renderer.domElement.style.cursor = 'grabbing';
-                ev.stopPropagation();
-                return;
-              }
+          const wrapHits = raycaster.intersectObject(wrapRigRef.current.root, true);
+          if (wrapHits.length > 0) {
+            isDoubleClickOrbit = false;
+            lastTapTime = 0;
+            const wrapDist = Math.hypot(ev.clientX - lastWrapTap.x, ev.clientY - lastWrapTap.y);
+            if (now - lastWrapTap.time < 480 && wrapDist < 48) {
+              pendingWrapDoubleClick = true;
+              lastWrapTap = { time: 0, x: 0, y: 0 };
+            } else {
+              lastWrapTap = { time: now, x: ev.clientX, y: ev.clientY };
             }
+            renderer.domElement.style.cursor = 'pointer';
+            ev.stopPropagation();
+            return;
           }
         }
 
-        const now = performance.now();
+        // Check placed gift hits (including second tap of a double-click even if gizmo appeared on top)
+        if (!readOnlyRef.current && !wrappedRef.current && !isDraggingGizmoRef.current) {
+          const tcActive = Boolean((transformControls as unknown as { axis?: string | null }).axis);
+          const hit = hitTestGift(ev.clientX, ev.clientY);
+
+          if (hit) {
+            const tapDist = Math.hypot(ev.clientX - lastGiftTap.x, ev.clientY - lastGiftTap.y);
+            const isSecondGiftTap =
+              lastGiftTap.id === hit.id && now - lastGiftTap.time < 480 && tapDist < 44;
+
+            if (isSecondGiftTap) {
+              // Recognize double-click on the same gift even if TransformControls handle appeared under cursor
+              isDoubleClickOrbit = false;
+              lastTapTime = 0;
+              lastGiftTap = { id: '', time: 0, x: 0, y: 0 };
+              pendingGiftDoubleClick = hit;
+              renderer.domElement.style.cursor = 'pointer';
+              ev.stopPropagation();
+              return;
+            }
+
+            // If user is intentionally grabbing a TransformControls handle, let TransformControls own it
+            if (tcActive) {
+              lastGiftTap = { id: hit.id, time: now, x: ev.clientX, y: ev.clientY };
+              return;
+            }
+
+            isDoubleClickOrbit = false;
+            lastTapTime = 0;
+            lastGiftTap = { id: hit.id, time: now, x: ev.clientX, y: ev.clientY };
+            if (hit.id !== selectedIdRef.current) {
+              onSelectRef.current(hit.id);
+            }
+            if (gizmoModeRef.current === 'translate') {
+              // Select and immediately allow smooth 360° dragging on the base (mouse & touch)
+              isDraggingDirectRef.current = true;
+              directDragObj = hit.obj;
+              directDragMoved = false;
+              directDragStartY = hit.obj.position.y;
+              directDragStartClientY = ev.clientY;
+              directDragWasGrounded =
+                Math.abs(hit.obj.position.y - getGroundedY(hit.obj.position.x, hit.obj.position.z)) <
+                0.08;
+              raycaster.setFromCamera(pointer, camera);
+              if (raycastBaseSurface(raycaster, planeHit, hit.obj.position.y)) {
+                dragOffset.set(hit.obj.position.x - planeHit.x, 0, hit.obj.position.z - planeHit.z);
+              } else {
+                dragOffset.set(0, 0, 0);
+              }
+              controls.enabled = false;
+              renderer.domElement.style.cursor = 'grabbing';
+            } else {
+              renderer.domElement.style.cursor = 'pointer';
+            }
+            ev.stopPropagation();
+            return;
+          }
+        }
+
+        if (ev.pointerType === 'touch') return;
+
+        // If dragging a gizmo handle in empty space beside a gift, let TransformControls own it
+        const tcActive = Boolean((transformControls as unknown as { axis?: string | null }).axis);
+        if (tcActive || isDraggingGizmoRef.current) return;
+
         const distFromLast = Math.hypot(ev.clientX - lastTapPos.x, ev.clientY - lastTapPos.y);
         const isSecondClick = now - lastTapTime < 360 && distFromLast < 30;
 
@@ -799,10 +1252,31 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
         }
       };
 
+      const handleDoubleClick = (ev: MouseEvent) => {
+        if (wrappedRef.current && wrapRigRef.current && onWrapBoxDoubleClickRef.current) {
+          updatePointerNdcFromClient(ev.clientX, ev.clientY);
+          raycaster.setFromCamera(pointer, camera);
+          const wrapHits = raycaster.intersectObject(wrapRigRef.current.root, true);
+          if (wrapHits.length > 0) {
+            ev.preventDefault();
+            fireWrapDoubleClick();
+          }
+          return;
+        }
+
+        if (readOnlyRef.current || wrappedRef.current || !onObjectDoubleClickRef.current) return;
+        const hit = hitTestGift(ev.clientX, ev.clientY);
+        if (hit) {
+          ev.preventDefault();
+          fireObjectDoubleClick(hit.obj, hit.id);
+        }
+      };
+
       const handlePointerMove = (ev: PointerEvent) => {
         if (isDraggingDirectRef.current && directDragObj) {
           const dist = Math.hypot(ev.clientX - downPos.x, ev.clientY - downPos.y);
-          if (dist > 3) directDragMoved = true;
+          if (dist > 6) directDragMoved = true;
+          if (!directDragMoved) return;
           if (ev.shiftKey) {
             const deltaY = (directDragStartClientY - ev.clientY) * 0.015;
             const nextY = clampY(directDragObj.position.x, directDragStartY + deltaY, directDragObj.position.z);
@@ -810,13 +1284,15 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
           } else {
             updatePointerNdc(ev);
             raycaster.setFromCamera(pointer, camera);
-            if (raycaster.ray.intersectPlane(dragPlane, planeHit)) {
+            if (raycastBaseSurface(raycaster, planeHit, directDragStartY)) {
               const targetX = planeHit.x + dragOffset.x;
               const targetZ = planeHit.z + dragOffset.z;
               const [cx, cz] = clampFnRef.current(targetX, targetZ, 0.55);
               directDragObj.position.x = cx;
               directDragObj.position.z = cz;
-              directDragObj.position.y = clampY(cx, directDragObj.position.y, cz);
+              directDragObj.position.y = directDragWasGrounded
+                ? getGroundedY(cx, cz)
+                : clampY(cx, directDragStartY, cz);
             }
           }
           selRing.position.x = directDragObj.position.x;
@@ -826,19 +1302,21 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
           return;
         }
 
-        // Subtle hover cursor cue when pointing at a gift
-        if (!readOnlyRef.current && !wrappedRef.current && !isDraggingGizmoRef.current && ev.buttons === 0) {
+        // Hover cursor cue when pointing at a wrapped gift box
+        if (wrappedRef.current && wrapRigRef.current && ev.buttons === 0) {
           updatePointerNdc(ev);
           raycaster.setFromCamera(pointer, camera);
-          const hits = raycaster.intersectObjects(modelsGroup.children, true);
-          if (hits.length > 0) {
-            let curr: THREE.Object3D | null = hits[0].object;
-            while (curr && curr.parent !== modelsGroup) curr = curr.parent;
-            const id = curr?.userData.instanceId as string | undefined;
+          const hits = raycaster.intersectObject(wrapRigRef.current.root, true);
+          renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+          return;
+        }
+
+        // Subtle hover cursor cue when pointing at a gift
+        if (!readOnlyRef.current && !wrappedRef.current && !isDraggingGizmoRef.current && ev.buttons === 0) {
+          const hit = hitTestGift(ev.clientX, ev.clientY);
+          if (hit) {
             renderer.domElement.style.cursor =
-              id && id === selectedIdRef.current && gizmoModeRef.current === 'translate'
-                ? 'move'
-                : 'pointer';
+              gizmoModeRef.current === 'translate' ? 'move' : 'pointer';
           } else {
             renderer.domElement.style.cursor = 'grab';
           }
@@ -870,6 +1348,26 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
       };
 
       const handlePointerEnd = (ev: PointerEvent) => {
+        const moveDist = Math.hypot(ev.clientX - downPos.x, ev.clientY - downPos.y);
+
+        if (pendingWrapDoubleClick) {
+          pendingWrapDoubleClick = false;
+          if (moveDist <= 12) {
+            fireWrapDoubleClick();
+          }
+          return;
+        }
+
+        if (pendingGiftDoubleClick) {
+          const hit = pendingGiftDoubleClick;
+          pendingGiftDoubleClick = null;
+          finishDirectDrag();
+          if (moveDist <= 12) {
+            fireObjectDoubleClick(hit.obj, hit.id);
+          }
+          return;
+        }
+
         if (isDraggingDirectRef.current) {
           const moved = directDragMoved;
           finishDirectDrag();
@@ -883,23 +1381,15 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
 
         if (readOnlyRef.current || isDraggingGizmoRef.current) return;
         if (wasOrbitDrag) return;
-        const moveDist = Math.hypot(ev.clientX - downPos.x, ev.clientY - downPos.y);
-        if (moveDist > 6) return;
+        if (moveDist > 8) return;
 
-        updatePointerNdc(ev);
-        raycaster.setFromCamera(pointer, camera);
-        const hits = raycaster.intersectObjects(modelsGroup.children, true);
-        if (hits.length > 0) {
-          let curr: THREE.Object3D | null = hits[0].object;
-          while (curr && curr.parent !== modelsGroup) curr = curr.parent;
-          const id = curr?.userData.instanceId as string | undefined;
-          onSelectRef.current(id ?? null);
-        } else {
-          onSelectRef.current(null);
-        }
+        const hit = hitTestGift(ev.clientX, ev.clientY);
+        onSelectRef.current(hit ? hit.id : null);
       };
 
       const handlePointerCancel = () => {
+        pendingGiftDoubleClick = null;
+        pendingWrapDoubleClick = false;
         finishDirectDrag();
         isDoubleClickOrbit = false;
         controls.mouseButtons.LEFT = THREE.MOUSE.PAN;
@@ -908,6 +1398,7 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
 
       renderer.domElement.style.cursor = 'grab';
       renderer.domElement.addEventListener('pointerdown', handlePointerDownCapture, { capture: true });
+      renderer.domElement.addEventListener('dblclick', handleDoubleClick);
       window.addEventListener('pointermove', handlePointerMove);
       renderer.domElement.addEventListener('pointerup', handlePointerEnd);
       renderer.domElement.addEventListener('pointercancel', handlePointerCancel);
@@ -946,6 +1437,7 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
         clearTimeout(frameId);
         ro.disconnect();
         renderer.domElement.removeEventListener('pointerdown', handlePointerDownCapture, { capture: true });
+        renderer.domElement.removeEventListener('dblclick', handleDoubleClick);
         window.removeEventListener('pointermove', handlePointerMove);
         renderer.domElement.removeEventListener('pointerup', handlePointerEnd);
         renderer.domElement.removeEventListener('pointercancel', handlePointerCancel);
@@ -959,6 +1451,23 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
         if (wrapRigRef.current) {
           wrapRigRef.current.dispose();
           wrapRigRef.current = null;
+        }
+        dropOuterGeo.dispose();
+        dropOuterMat.dispose();
+        dropInnerGeo.dispose();
+        dropInnerMat.dispose();
+        dropRingRef.current = null;
+        if (dropPreviewRef.current) {
+          const old = dropPreviewRef.current.group;
+          scene.remove(old);
+          old.traverse((c) => {
+            if (c instanceof THREE.Mesh) {
+              c.geometry.dispose();
+              if (Array.isArray(c.material)) c.material.forEach((m) => m.dispose());
+              else c.material.dispose();
+            }
+          });
+          dropPreviewRef.current = null;
         }
         snowGeo.dispose();
         snowMat.dispose();
@@ -998,6 +1507,12 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
       }
       if (selectionRingRef.current && selectionRingRef.current.material instanceof THREE.MeshBasicMaterial) {
         selectionRingRef.current.material.color.set(mood?.rimLightColor ?? '#ff69b4');
+      }
+      if (dropRingRef.current) {
+        const ringChild = dropRingRef.current.children[1];
+        if (ringChild instanceof THREE.Mesh && ringChild.material instanceof THREE.MeshBasicMaterial) {
+          ringChild.material.color.set(mood?.rimLightColor ?? '#2c6478');
+        }
       }
 
       if (plinthRef.current) {
@@ -1133,11 +1648,13 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
       for (const item of objects) {
         const desiredStyle = item.shapeStyle ?? 'classic';
         let meshGroup = map.get(item.instanceId);
+        let isBrandNew = false;
         if (
           !meshGroup ||
           meshGroup.userData.modelType !== item.modelType ||
           meshGroup.userData.shapeStyle !== desiredStyle
         ) {
+          isBrandNew = !meshGroup && hasHydratedObjectsRef.current;
           if (meshGroup) {
             if (transformRef.current?.object === meshGroup) transformRef.current.detach();
             group.remove(meshGroup);
@@ -1168,12 +1685,51 @@ export const DioramaCanvas = forwardRef<DioramaCanvasHandle, DioramaCanvasProps>
           const px = item.position[0];
           const py = item.position[1];
           const pz = item.position[2];
-          meshGroup.position.set(px, clampY(px, py, pz), pz);
+          const targetY = clampY(px, py, pz);
           meshGroup.rotation.set(item.rotation[0], item.rotation[1], item.rotation[2]);
-          meshGroup.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+          if (isBrandNew) {
+            const lastDrop = lastDropTargetRef.current;
+            const fromDragDrop = Boolean(
+              lastDrop &&
+                performance.now() - lastDrop.time < 700 &&
+                Math.hypot(lastDrop.x - px, lastDrop.z - pz) < 0.25,
+            );
+            if (fromDragDrop) {
+              lastDropTargetRef.current = null;
+              spawnAnimsRef.current.set(item.instanceId, {
+                t: 0,
+                mode: 'settle',
+                targetScale: [item.scale[0], item.scale[1], item.scale[2]],
+                targetY,
+              });
+              meshGroup.position.set(px, targetY + 0.16, pz);
+              meshGroup.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+            } else {
+              spawnAnimsRef.current.set(item.instanceId, {
+                t: 0,
+                mode: 'pop',
+                targetScale: [item.scale[0], item.scale[1], item.scale[2]],
+                targetY,
+              });
+              meshGroup.position.set(px, targetY, pz);
+              meshGroup.scale.setScalar(0.12);
+            }
+          } else {
+            const activeAnim = spawnAnimsRef.current.get(item.instanceId);
+            if (activeAnim) {
+              activeAnim.targetScale = [item.scale[0], item.scale[1], item.scale[2]];
+              activeAnim.targetY = targetY;
+              meshGroup.position.x = px;
+              meshGroup.position.z = pz;
+            } else {
+              meshGroup.position.set(px, targetY, pz);
+              meshGroup.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+            }
+          }
         }
       }
 
+      hasHydratedObjectsRef.current = true;
       requestRenderRef.current();
     }, [objects]);
 

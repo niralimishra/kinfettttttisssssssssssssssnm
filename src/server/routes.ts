@@ -210,6 +210,143 @@ apiRouter.get('/openapi.json', (_req, res) => {
   res.json(buildOpenApiSpec());
 });
 
+// ---------- Public Location Autocomplete ----------
+
+interface LocationSuggestion {
+  label: string;
+  city: string;
+  state?: string;
+  country?: string;
+}
+
+const locationCache = new Map<string, { expires: number; items: LocationSuggestion[] }>();
+const LOCATION_CACHE_TTL_MS = 10 * 60 * 1000;
+
+function formatLocationParts(parts: Array<string | undefined>): string {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const part of parts) {
+    const trimmed = part?.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push(trimmed);
+  }
+  return clean.join(', ');
+}
+
+apiRouter.get('/locations/search', async (req, res) => {
+  const raw = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (raw.length < 2 || raw.length > 80) {
+    res.json({ suggestions: [] });
+    return;
+  }
+  const cacheKey = raw.toLowerCase();
+  const cached = locationCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({ suggestions: cached.items });
+    return;
+  }
+
+  const dedup = new Set<string>();
+  const suggestions: LocationSuggestion[] = [];
+  const pushUnique = (item: LocationSuggestion) => {
+    const key = item.label.toLowerCase();
+    if (!item.label || dedup.has(key)) return;
+    dedup.add(key);
+    suggestions.push(item);
+  };
+
+  // Primary: Photon (fast, autocomplete-oriented, no API key required)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(raw)}&limit=7&lang=en`;
+    const r = await fetch(photonUrl, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    clearTimeout(timer);
+    if (r.ok) {
+      const data = (await r.json()) as {
+        features?: Array<{
+          properties?: {
+            name?: string;
+            city?: string;
+            state?: string;
+            country?: string;
+            type?: string;
+          };
+        }>;
+      };
+      for (const feat of data.features ?? []) {
+        const p = feat.properties;
+        if (!p) continue;
+        const primary = p.city || p.name;
+        if (!primary) continue;
+        const label = formatLocationParts([primary, p.state, p.country]);
+        pushUnique({ label, city: primary, state: p.state, country: p.country });
+        if (suggestions.length >= 6) break;
+      }
+    }
+  } catch {
+    // Fall through to Nominatim
+  }
+
+  // Fallback: OpenStreetMap Nominatim
+  if (suggestions.length === 0) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&q=${encodeURIComponent(raw)}`;
+      const r = await fetch(nomUrl, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Kinfetti/1.0 (location-autocomplete)',
+        },
+      });
+      clearTimeout(timer);
+      if (r.ok) {
+        const rows = (await r.json()) as Array<{
+          name?: string;
+          address?: {
+            city?: string;
+            town?: string;
+            village?: string;
+            municipality?: string;
+            county?: string;
+            state?: string;
+            country?: string;
+          };
+        }>;
+        for (const row of rows) {
+          const addr = row.address ?? {};
+          const primary =
+            addr.city || addr.town || addr.village || addr.municipality || row.name || addr.county;
+          if (!primary) continue;
+          const label = formatLocationParts([primary, addr.state, addr.country]);
+          pushUnique({ label, city: primary, state: addr.state, country: addr.country });
+          if (suggestions.length >= 6) break;
+        }
+      }
+    } catch {
+      // Gracefully return empty list if external geocoder is unreachable
+    }
+  }
+
+  if (locationCache.size > 120) {
+    const oldestKey = locationCache.keys().next().value;
+    if (oldestKey) locationCache.delete(oldestKey);
+  }
+  locationCache.set(cacheKey, { expires: Date.now() + LOCATION_CACHE_TTL_MS, items: suggestions });
+
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.json({ suggestions });
+});
+
 // ---------- Auth Endpoints ----------
 
 const registerSchema = z.object({

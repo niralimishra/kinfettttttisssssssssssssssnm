@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Gift, Heart, Paperclip, Plus, Search, Trash2, Edit3, Users, X } from 'lucide-react';
 import { api } from '../../lib/api';
@@ -19,6 +19,7 @@ import {
 } from '../../components/AvatarCircle';
 import { ColorSwatchPicker } from '../../components/ColorSwatchPicker';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ScrollBarControl } from '../../components/ScrollBarControl';
 import { CheckinModal } from './CheckinModal';
 import { GoogleContactsModal } from './GoogleContactsModal';
 
@@ -66,6 +67,7 @@ export function ConnectionsView() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [relationshipFilter, setRelationshipFilter] = useState<string>('All');
+  const filterScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ConnectionItem | null>(null);
@@ -297,27 +299,38 @@ export function ConnectionsView() {
           />
         </div>
 
-        <div
-          className="flex items-center gap-1 p-1 rounded-xl overflow-x-auto"
-          style={{ backgroundColor: 'var(--bg-mantle)' }}
-        >
-          {filterOptions.map((rel) => {
-            const active = relationshipFilter === rel;
-            return (
-              <button
-                key={rel}
-                type="button"
-                onClick={() => setRelationshipFilter(rel)}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                style={{
-                  backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
-                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                }}
-              >
-                {rel}
-              </button>
-            );
-          })}
+        <div className="space-y-1 max-w-full min-w-0">
+          <div
+            ref={filterScrollRef}
+            className="flex items-center gap-1 p-1 rounded-xl overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            style={{ backgroundColor: 'var(--bg-mantle)' }}
+          >
+            {filterOptions.map((rel) => {
+              const active = relationshipFilter === rel;
+              return (
+                <button
+                  key={rel}
+                  type="button"
+                  onClick={() => setRelationshipFilter(rel)}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-elevated)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {rel}
+                </button>
+              );
+            })}
+          </div>
+          <ScrollBarControl
+            targetRef={filterScrollRef}
+            orientation="horizontal"
+            label="relationship filters"
+            compact
+            step={160}
+            refreshKey={filterOptions.length}
+          />
         </div>
       </div>
 
