@@ -1,0 +1,6 @@
+{
+  "name": "Cozy Connection",
+  "description": "A warm, gamified relationship-building platform with emotional onboarding, gentle check-in reminders, forgiving streaks, and a 3D digital diorama gift creator using Catppuccin Macchiato.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

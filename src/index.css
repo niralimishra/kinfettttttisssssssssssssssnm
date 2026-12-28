@@ -1,0 +1,652 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: 'Blue Winter';
+  src: url('/fonts/blue-winter.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Gilded Winter';
+  src: url('/fonts/gilded-winter.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Official Catppuccin Frappé (Toggle Mode) */
+:root {
+  --ctp-rosewater: #f2d5cf;
+  --ctp-flamingo: #eebebe;
+  --ctp-pink: #f4b8e4;
+  --ctp-mauve: #ca9ee6;
+  --ctp-red: #e78284;
+  --ctp-maroon: #ea999c;
+  --ctp-peach: #ef9f76;
+  --ctp-yellow: #e5c890;
+  --ctp-green: #a6d189;
+  --ctp-teal: #81c8be;
+  --ctp-sky: #99d1db;
+  --ctp-sapphire: #85c1dc;
+  --ctp-blue: #8caaee;
+  --ctp-lavender: #babbf1;
+
+  --ctp-text: #c6d0f5;
+  --ctp-subtext1: #b5bfe2;
+  --ctp-subtext0: #a5adce;
+  --ctp-overlay2: #949cbb;
+  --ctp-overlay1: #838ba7;
+  --ctp-overlay0: #737994;
+  --ctp-surface2: #626880;
+  --ctp-surface1: #51576d;
+  --ctp-surface0: #414559;
+  --ctp-base: #303446;
+  --ctp-mantle: #292c3c;
+  --ctp-crust: #232634;
+
+  /* Semantic surfaces & role-based colors */
+  --bg-canvas: var(--ctp-base);
+  --bg-mantle: var(--ctp-mantle);
+  --bg-crust: var(--ctp-crust);
+  --bg-surface: #393d52;
+  --bg-elevated: var(--ctp-surface0);
+  --border-hairline: rgba(198, 208, 245, 0.12);
+  --border-strong: rgba(198, 208, 245, 0.24);
+  --text-primary: var(--ctp-text);
+  --text-secondary: var(--ctp-subtext1);
+  --text-muted: var(--ctp-subtext0);
+  --accent: var(--ctp-mauve);
+  --accent-contrast: #181926;
+  --warm: var(--ctp-yellow);
+  --rose: var(--ctp-red);
+  --info: var(--ctp-teal);
+  --success: var(--ctp-green);
+  --warning: var(--ctp-yellow);
+  --danger: var(--ctp-red);
+  --font-display: 'Blue Winter', 'Fraunces', Georgia, sans-serif;
+  --font-brand: 'Gilded Winter', 'Fraunces', Georgia, serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+/* Misty Blue — #D5E3E8 (Default Theme) */
+.dark {
+  --ctp-rosewater: #c49c96;
+  --ctp-flamingo: #c08a8f;
+  --ctp-pink: #a66f9e;
+  --ctp-mauve: #6b5fa3;
+  --ctp-red: #9e3545;
+  --ctp-maroon: #9a4a5a;
+  --ctp-peach: #b56537;
+  --ctp-yellow: #8f631e;
+  --ctp-green: #2e6e46;
+  --ctp-teal: #1d6b7c;
+  --ctp-sky: #1e6e8f;
+  --ctp-sapphire: #1c6582;
+  --ctp-blue: #2e5999;
+  --ctp-lavender: #565ea3;
+
+  --ctp-text: #1f2d35;
+  --ctp-subtext1: #394b56;
+  --ctp-subtext0: #536874;
+  --ctp-overlay2: #6b808c;
+  --ctp-overlay1: #8297a3;
+  --ctp-overlay0: #99aeb9;
+  --ctp-surface2: #b2c5cf;
+  --ctp-surface1: #c2d4dc;
+  --ctp-surface0: #e6eff2;
+  --ctp-base: #d5e3e8;
+  --ctp-mantle: #c8d9df;
+  --ctp-crust: #b8cbd3;
+
+  --bg-canvas: var(--ctp-base);
+  --bg-mantle: var(--ctp-mantle);
+  --bg-crust: var(--ctp-crust);
+  --bg-surface: #e6eff2;
+  --bg-elevated: #f3f8fa;
+  --border-hairline: rgba(31, 45, 53, 0.13);
+  --border-strong: rgba(31, 45, 53, 0.24);
+  --text-primary: var(--ctp-text);
+  --text-secondary: var(--ctp-subtext1);
+  --text-muted: var(--ctp-subtext0);
+  --accent: #2c6478;
+  --accent-contrast: #ffffff;
+  --warm: #8f631e;
+  --rose: #9e3545;
+  --info: #1d6b7c;
+  --success: #2e6e46;
+  --warning: #8f631e;
+  --danger: #9e2a3b;
+}
+
+html, body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  margin: 0;
+  min-height: 100%;
+  transition: background-color 600ms ease, color 420ms ease, border-color 480ms ease;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-synthesis: none;
+  letter-spacing: 0.015em;
+}
+
+.font-brand {
+  font-family: var(--font-brand);
+  font-weight: 400;
+  font-synthesis: none;
+  letter-spacing: 0.025em;
+}
+
+h1, h2, h3 {
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-synthesis: none;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Smooth onboarding motion & parallax keyframes */
+@keyframes gentle-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -10px, 0);
+  }
+}
+
+@keyframes gentle-drift {
+  0%, 100% {
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.06) translate3d(-1.2%, -0.8%, 0);
+  }
+}
+
+@keyframes snow-fall {
+  0% {
+    transform: translate3d(0, -8vh, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.7;
+  }
+  85% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translate3d(18px, 108vh, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes slide-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-gentle-float {
+  animation: gentle-float 7s ease-in-out infinite;
+}
+
+.animate-gentle-drift {
+  animation: gentle-drift 18s ease-in-out infinite;
+}
+
+.animate-slide-enter {
+  animation: slide-enter 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-snow {
+  animation: snow-fall linear infinite;
+}
+
+/* Dynamic festival ambient animations */
+@keyframes diya-flicker {
+  0%, 100% {
+    transform: scale(1) translateY(0);
+    opacity: 0.96;
+  }
+  40% {
+    transform: scale(1.05, 0.96) translateY(-1px);
+    opacity: 1;
+  }
+  70% {
+    transform: scale(0.97, 1.04) translateY(0.5px);
+    opacity: 0.88;
+  }
+}
+
+@keyframes festival-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(8px, -18px, 0);
+    opacity: 0.85;
+  }
+}
+
+@keyframes petal-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(16px, 22px, 0) rotate(28deg);
+  }
+}
+
+@keyframes twinkle {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+@keyframes kite-glide {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-6deg);
+  }
+  50% {
+    transform: translate3d(26px, -18px, 0) rotate(8deg);
+  }
+}
+
+.animate-diya-flicker {
+  animation: diya-flicker 2.8s ease-in-out infinite;
+  transform-origin: center bottom;
+}
+
+.animate-festival-float {
+  animation: festival-float ease-in-out infinite;
+}
+
+.animate-petal-drift {
+  animation: petal-drift ease-in-out infinite;
+}
+
+.animate-twinkle {
+  animation: twinkle 3.6s ease-in-out infinite;
+}
+
+.animate-kite-glide {
+  animation: kite-glide ease-in-out infinite;
+}
+
+/* Hanging gift-tag navigation links with rainbow delimiter colors */
+.gift-tag-nav {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 10px;
+  position: relative;
+  height: 100%;
+}
+
+.gift-tag-nav::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  border-radius: 999px;
+  background: var(
+    --festival-ribbon,
+    linear-gradient(90deg, #f5bde6 0%, #c6a0f6 26%, #8aadf4 52%, #a6da95 76%, #f5a97f 100%)
+  );
+  transition: background 600ms ease;
+}
+
+.gift-tag {
+  margin-top: 10px;
+  position: relative;
+  padding: 11px 14px 7px;
+  color: var(--festival-tag-text, #181926);
+  text-decoration: none;
+  border-radius: 4px 4px 12px 12px;
+  font-family: 'Shantell Sans', var(--font-display), cursive;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transform-origin: 50% -10px;
+  box-shadow: 0 2px 5px rgba(24, 25, 38, 0.16);
+  transition: padding-top 180ms ease, box-shadow 180ms ease, rotate 220ms ease, background-color 500ms ease, color 400ms ease;
+}
+
+.gift-tag::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -10px;
+  width: 2px;
+  height: 15px;
+  transform: translateX(-50%);
+  background: #cad3f5;
+}
+
+.dark .gift-tag::before {
+  background: #4e6370;
+}
+
+.gift-tag::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  width: 4px;
+  height: 4px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: rgba(24, 25, 38, 0.35);
+}
+
+/* Cozy pastel hanging tag defaults (overridden per festival theme when active) */
+.gift-tag:nth-child(1) {
+  background: var(--festival-tag-1, #f5bde6);
+}
+
+.gift-tag:nth-child(2) {
+  background: var(--festival-tag-2, #a6da95);
+}
+
+.gift-tag:nth-child(3) {
+  background: var(--festival-tag-3, #8aadf4);
+}
+
+.gift-tag:nth-child(4) {
+  background: var(--festival-tag-4, #f5a97f);
+}
+
+.gift-tag:hover {
+  rotate: 4deg;
+  box-shadow: 0 4px 9px rgba(24, 25, 38, 0.22);
+}
+
+.gift-tag[aria-current='page'] {
+  animation: gift-tag-swing 0.9s ease-out;
+  padding-top: 20px;
+  box-shadow: 0 5px 14px rgba(24, 25, 38, 0.28);
+}
+
+html[data-festival='valentines'] .gift-tag:hover {
+  box-shadow: 0 4px 9px rgba(194, 24, 91, 0.3);
+}
+
+html[data-festival='valentines'] .gift-tag[aria-current='page'] {
+  box-shadow: 0 5px 14px rgba(255, 20, 147, 0.42);
+}
+
+.gift-tag[aria-current='page']::after {
+  top: 6px;
+}
+
+@keyframes gift-tag-swing {
+  20% {
+    rotate: 12deg;
+  }
+  45% {
+    rotate: -8deg;
+  }
+  70% {
+    rotate: 4deg;
+  }
+}
+
+@keyframes logo-cap-sway {
+  0%, 100% {
+    transform: rotate(-16deg) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: rotate(-11deg) translate3d(0, -1.5px, 0);
+  }
+}
+
+.logo-cap-sway {
+  animation: logo-cap-sway 4.2s ease-in-out infinite;
+}
+
+@keyframes confetti-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--confetti-opacity, 0.82);
+  }
+  25% {
+    transform: translate3d(14px, 24vh, 0) rotate(95deg);
+  }
+  50% {
+    transform: translate3d(-12px, 52vh, 0) rotate(195deg);
+  }
+  75% {
+    transform: translate3d(16px, 80vh, 0) rotate(290deg);
+  }
+  92% {
+    opacity: var(--confetti-opacity, 0.82);
+  }
+  100% {
+    transform: translate3d(-8px, 110vh, 0) rotate(385deg);
+    opacity: 0;
+  }
+}
+
+.animate-confetti-fall {
+  animation: confetti-fall linear infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes vertical-confetti-fall {
+  0% {
+    transform: translate3d(0, -10vh, 0);
+    opacity: 0;
+  }
+  10% {
+    opacity: var(--confetti-opacity, 0.78);
+  }
+  30% {
+    transform: translate3d(8px, 28vh, 0);
+  }
+  60% {
+    transform: translate3d(-6px, 62vh, 0);
+  }
+  90% {
+    opacity: var(--confetti-opacity, 0.78);
+  }
+  100% {
+    transform: translate3d(4px, 110vh, 0);
+    opacity: 0;
+  }
+}
+
+.animate-vertical-confetti-fall {
+  animation: vertical-confetti-fall linear infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes tree-breeze {
+  0%, 100% {
+    transform: rotate(-1.2deg);
+  }
+  50% {
+    transform: rotate(1.2deg);
+  }
+}
+
+.animate-tree-breeze {
+  animation: tree-breeze 5.5s ease-in-out infinite;
+  transform-origin: 120px 180px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-gentle-float,
+  .animate-gentle-drift,
+  .animate-snow,
+  .animate-slide-enter,
+  .animate-diya-flicker,
+  .animate-festival-float,
+  .animate-petal-drift,
+  .animate-twinkle,
+  .animate-kite-glide,
+  .logo-cap-sway,
+  .animate-confetti-fall,
+  .animate-vertical-confetti-fall,
+  .animate-tree-breeze,
+  .gift-tag[aria-current='page'] {
+    animation: none !important;
+    transition: none !important;
+  }
+  .festival-ambient-layer {
+    opacity: 0.25 !important;
+  }
+  .gift-tag:hover {
+    rotate: 0deg;
+  }
+  html, body {
+    transition: none !important;
+  }
+}
+
+/* Focus ring accessibility */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ctp-overlay0);
+}
+
+/* Cozy soft frosted glass utilities (adapt smoothly to light, dark & festival themes) */
+.glass-nav {
+  background-color: color-mix(in srgb, var(--bg-mantle) 62%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+}
+
+.glass-panel {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--bg-elevated) 72%, transparent) 0%,
+    color-mix(in srgb, var(--bg-mantle) 56%, transparent) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--bg-elevated) 55%, var(--border-hairline));
+  box-shadow:
+    0 24px 60px -20px rgba(20, 24, 38, 0.16),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--text-primary) 4%, transparent);
+  backdrop-filter: blur(28px) saturate(155%);
+  -webkit-backdrop-filter: blur(28px) saturate(155%);
+}
+
+.glass-input {
+  background-color: color-mix(in srgb, var(--bg-elevated) 58%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 14%, transparent);
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.glass-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.glass-input:hover {
+  background-color: color-mix(in srgb, var(--bg-elevated) 72%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+}
+
+.glass-input:focus {
+  background-color: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.glass-track {
+  background-color: color-mix(in srgb, var(--bg-crust) 46%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 10%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.glass-caption {
+  background: linear-gradient(
+    145deg,
+    rgba(28, 24, 22, 0.54) 0%,
+    rgba(20, 18, 16, 0.66) 100%
+  );
+  border: 1px solid rgba(255, 248, 240, 0.2);
+  box-shadow:
+    0 14px 36px -12px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+
+/* Highlighted call-to-action bar (Wrap & Save tab, Send Gift, Wrap Present) */
+.btn-mauve {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+.btn-mauve:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+html[data-festival='valentines'] .btn-mauve {
+  background-color: #c2185b;
+  color: #ffffff;
+}
+html[data-festival='valentines'] .btn-mauve:hover:not(:disabled) {
+  background-color: #a3154b;
+  filter: brightness(1.04);
+}
